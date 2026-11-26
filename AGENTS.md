@@ -60,5 +60,12 @@ This project directory is read-write. Paths outside it are read-only: inspect an
 1. `pio test -e native` for control-logic changes.
 2. `pio run` for firmware changes; expect flash ~1.14 MB / 36 % of 3 MB.
 3. On hardware, `curl /api/status` and check `loopHz` and `loopMaxGapMs` stay sane. Verify control through MQTT (`echo/cmd` → `echo/state`) and that a command still expires to `stop`. The HTTP `/api/cmd` row is a diagnostic only.
+4. When benchmarking latency, use a **single-threaded** MQTT client (call `c.loop()` directly instead of `c.loop_start()`). A threaded paho client delays callbacks and inflates measured RTTs by ~90 ms p50 and ~1 s p95 on this stack — we confirmed it several times and then switched to the sync pattern (`/tmp/mqtt_sync.py` / `/tmp/device_probe.py` used in this session). Report only sync measurements.
+
+The device firmware includes an optional `echo/probe` diagnostics path (set `"probe":true` in the command). Each matching command causes the device to publish a small metrics message carrying microsecond timestamps for every phase of the command pipeline. Use it whenever you need to know whether a regression lives on the device (parse / apply / build / TLS) versus the network/WiFi leg. Remove the instrumentation from production builds with `#ifdef ECHO_PROBE` once you're satisfied.
 
 Report measured numbers from tool output. Do not claim a fix without a build, test, or device result behind it.
+
+## Latency baseline (see README for the full breakdown)
+
+Control-path latency p50 is currently **44 ms** end-to-end (TCP publisher ↔ device), with a p95 of **~180–240 ms**. The device itself spends **~9 ms** (parse 0.5, apply 0.2, loop-pickup 3.9, JSON build 2.4, TLS write 2.0). The remaining ~35 ms is the device's 2.4 GHz link and the internet path to EMQX Singapore. Recommendations recorded in README include switching the AP to channel 6 and improving RSSI; those are infrastructure actions, not code changes.

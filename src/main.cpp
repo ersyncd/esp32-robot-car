@@ -46,6 +46,7 @@ constexpr uint32_t WIFI_RETRY_MS = 5000;
 constexpr const char* MQTT_HOST = "z16bf613.ala.asia-southeast1.emqxsl.com";
 constexpr const char* TOPIC_CMD = "echo/cmd";
 constexpr const char* TOPIC_STATE = "echo/state";
+constexpr const char* TOPIC_PROBE = "echo/probe";
 constexpr const char* TOPIC_AVAILABILITY = "echo/availability";
 constexpr const char* AP_SSID = "echo-setup";
 
@@ -61,6 +62,11 @@ struct Shared {
   int speed = 60;
   uint32_t lastCommand = 0;
   uint32_t cmdCount = 0;
+  uint64_t rxUs = 0;        // esp_timer at MQTT callback entry
+  uint64_t applyDoneUs = 0;
+  uint32_t parseUs = 0;
+  uint32_t applyUs = 0;
+  uint32_t probeCmd = 0;    // nonzero: emit echo/probe after the next state
   bool dirty = false;
   bool mqttConnected = false;
 };
@@ -69,6 +75,7 @@ Shared shared;
 portMUX_TYPE sharedMux = portMUX_INITIALIZER_UNLOCKED;
 
 uint32_t loopMaxGapUs = 0;
+uint32_t loopMaxGapProbeUs = 0;  // reset after each probe, so publish gaps are visible
 uint32_t loopPeriodUs = 0;
 uint32_t lastLoopUs = 0;
 uint32_t lastRampMs = 0;
@@ -104,7 +111,9 @@ void driveMotors(const echo::Motors& motors) {
   writeMotor(PIN_IN3, PIN_IN4, PIN_ENB, motors.right);
 }
 
-void applyCommand(const char* move, int speed) {
+void applyCommand(const char* move, int speed, bool probe = false, uint64_t rxUs = 0,
+                  uint32_t parseUs = 0) {
+  const uint32_t applyStart = micros();
   const echo::Motors target = echo::mixMove(move, speed);
   char name[sizeof(shared.move)];
   snprintf(name, sizeof(name), "%s", move ? move : "stop");
@@ -115,6 +124,13 @@ void applyCommand(const char* move, int speed) {
   memcpy(shared.move, name, sizeof(name));
   shared.lastCommand = millis();
   shared.cmdCount++;
+  if (probe) {
+    shared.rxUs = rxUs;
+    shared.parseUs = parseUs;
+    shared.applyUs = micros() - applyStart;
+    shared.applyDoneUs = esp_timer_get_time();
+    shared.probeCmd = shared.cmdCount;
+  }
   shared.dirty = true;
   portEXIT_CRITICAL(&sharedMux);
 }
@@ -145,8 +161,9 @@ String statusJson() {
   return out;
 }
 
-void handleCommand(JsonVariantConst body) {
-  applyCommand(body["move"] | "stop", body["speed"] | 60);
+void handleCommand(JsonVariantConst body, bool probe = false, uint64_t rxUs = 0,
+                   uint32_t parseUs = 0) {
+  applyCommand(body["move"] | "stop", body["speed"] | 60, probe, rxUs, parseUs);
 }
 
 esp_err_t sendJson(PsychicResponse* response, const String& json, int code = 200) {
@@ -178,9 +195,49 @@ esp_err_t onCommand(PsychicRequest* request, PsychicResponse* response) {
 
 void publishState() {
   if (!mqtt.connected()) return;
+  const uint64_t entryUs = esp_timer_get_time();
+  const uint32_t statusStart = micros();
   const String json = statusJson();
+  const uint32_t statusUs = micros() - statusStart;
+
+  uint32_t probeCmd;
+  portENTER_CRITICAL(&sharedMux);
+  probeCmd = shared.probeCmd;
+  portEXIT_CRITICAL(&sharedMux);
+
   // async=false: the default enqueue path adds a measurable outbox delay on this stack.
-  mqtt.publish(TOPIC_STATE, 0, true, json.c_str(), 0, false);
+  const uint32_t pubStart = micros();
+  const int pubRet = mqtt.publish(TOPIC_STATE, 0, true, json.c_str(), 0, false);
+  const uint32_t pubUs = micros() - pubStart;
+
+  if (!probeCmd) return;
+
+  uint64_t rxUs, applyDoneUs;
+  uint32_t parseUs, applyUs;
+  portENTER_CRITICAL(&sharedMux);
+  rxUs = shared.rxUs;
+  applyDoneUs = shared.applyDoneUs;
+  parseUs = shared.parseUs;
+  applyUs = shared.applyUs;
+  shared.probeCmd = 0;
+  portEXIT_CRITICAL(&sharedMux);
+
+  JsonDocument doc;
+  doc["cmdCount"] = probeCmd;
+  doc["rxUs"] = rxUs;
+  doc["parseUs"] = parseUs;
+  doc["applyUs"] = applyUs;
+  doc["loopWaitUs"] = entryUs > applyDoneUs ? entryUs - applyDoneUs : 0;
+  doc["statusUs"] = statusUs;
+  doc["pubUs"] = pubUs;
+  doc["pubRet"] = pubRet;
+  doc["loopGapUs"] = loopMaxGapProbeUs;
+  doc["heap"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  doc["rssi"] = WiFi.RSSI();
+  String out;
+  serializeJson(doc, out);
+  mqtt.publish(TOPIC_PROBE, 0, false, out.c_str(), 0, false);
+  loopMaxGapProbeUs = 0;
 }
 
 void startWifi() {
@@ -243,8 +300,13 @@ void attachMqtt() {
         Serial.printf("[mqtt] error type=%d code=%d\n", error.error_type, error.connect_return_code);
       })
       .onTopic(TOPIC_CMD, 1, [](char*, char* payload, int, int, bool) {
+        const uint64_t rxUs = esp_timer_get_time();
+        const uint32_t parseStart = micros();
         JsonDocument doc;
-        if (deserializeJson(doc, payload) == DeserializationError::Ok) handleCommand(doc.as<JsonVariantConst>());
+        const DeserializationError error = deserializeJson(doc, payload);
+        const uint32_t parseUs = micros() - parseStart;
+        if (error != DeserializationError::Ok) return;
+        handleCommand(doc.as<JsonVariantConst>(), doc["probe"] | false, rxUs, parseUs);
       });
 
   mqtt.connect();
@@ -327,6 +389,7 @@ void loop() {
   lastLoopUs = nowUs;
   loopPeriodUs = loopPeriodUs ? (loopPeriodUs * 7 + gapUs) / 8 : gapUs;  // smoothed period
   if (gapUs > loopMaxGapUs) loopMaxGapUs = gapUs;
+  if (gapUs > loopMaxGapProbeUs) loopMaxGapProbeUs = gapUs;
 
   serviceNetwork();
   startServerOnce();

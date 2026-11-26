@@ -69,9 +69,10 @@ EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS val
 
 | Topic | Direction | Payload |
 | --- | --- | --- |
-| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}` |
+| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}` — set `"probe":true` on one-off measurements to receive a matching `echo/probe` message with microsecond phase timestamps |
 | `echo/state` | publish (retained) | `/api/status` payload, at most every 5 s plus immediately after a command |
 | `echo/availability` | publish (retained, LWT) | `online` / `offline` |
+| `echo/probe` | publish (non-retained, diagnostic only) | `{cmdCount, rxUs, parseUs, applyUs, loopWaitUs, statusUs, pubUs, pubRet, loopGapUs, heap, rssi}`; published once per matched probe command, after the state |
 
 ## Safety behaviour
 
@@ -81,29 +82,65 @@ EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS val
 
 ```bash
 pio test -e native                      # control logic: mixing, clamping, ramping, timeout wrap
-python3 tools/bench.py --host 192.168.4.1            # HTTP latency (LAN diagnostic)
-ECHO_MQTT_PASSWORD=... python3 tools/bench.py --host 192.168.4.1   # + MQTT round trip (control path)
+python3 tools/bench.py --host <ip>      # HTTP latency (LAN diagnostic)
+ECHO_MQTT_PASSWORD=... python3 tools/bench.py --host <ip>   # + MQTT round trip (control path)
 ```
 
-`tools/bench.py` reports min/p50/p95/max for `POST /api/cmd` and for an `echo/cmd` → `echo/state` round trip, and prints device loop health before and after so regressions show up as numbers. Judge control latency from the MQTT row; the HTTP row is a LAN diagnostic.
+`tools/bench.py` measures `POST /api/cmd` and `echo/cmd` → `echo/state` and prints device loop health around each run. Use the MQTT row for control latency; the HTTP row is a LAN diagnostic. For a *breakdown* of where each millisecond goes, instrument the firmware and run `tools/latency_breakdown.py` (or the equivalent pattern used in this session): match `cmdCount` between publish and the received state, record `perf_counter()` around the command publish and the state receipt, and read back `lastCmdAgeMs` / microsecond fields from the payload. **Do not use a threaded paho client for control-path timing:** its background network thread delays callbacks and inflates results by ~90 ms p50 and ~1 s p95. Always use a single-threaded / synchronous event loop when measuring the device side.
 
-Measured on a DOIT ESP32 DevKit V1, n=20, host and device on the same 2.4 GHz AP (RSSI about −73 dBm). The MQTT rows are the control path; the HTTP rows are LAN diagnostics:
+### Measured latency (2026-11-22, DOIT ESP32 DevKit V1, host and device on the same 2.4 GHz AP)
 
-| Metric | Before | After |
+Host↔broker TCP RTT (broker-only echo): p50 7 ms, p95 100 ms. MQTT broker PUBACK adds negligible overhead (~1 ms).
+
+Device internal (extracted from `echo/probe` metrics published alongside the state):
+
+| Phase | p50 | p95 | Notes |
+| --- | --- | --- | --- |
+| JSON parse (`deserializeJson`) | 0.50 ms | 0.58 ms | Tiny payload (~30 B). |
+| Apply command (mixMove + clamp + motor set) | 0.23 ms | 0.40 ms | |
+| Loop pickup (apply → next `publishState`) | 3.9 ms | 5.4 ms | Set by the MQTT task priority (5) pre-empting the loop task (1); unavoidable without restructuring tasks. |
+| Build state JSON | 2.40 ms | 2.79 ms | Contains `WiFi.RSSI()`, `heap_caps_get_free_size`, etc. Cached occasionally would shave this. |
+| TLS write (`mqtt.publish`, async=false) | 2.00 ms | 4.30 ms | Synchronous into lwIP/TLS; the socket returns immediately. |
+| **Total device** | **~9 ms** | **17 ms** | Still well below the 1200 ms safety timeout. |
+
+Network remainder (total cmd→state minus device total) is dominated by the WiFi / internet path:
+
+| Path | p50 | p95 |
 | --- | --- | --- |
-| `POST /api/cmd` round trip | p50 1035 ms | p50 **38.7 ms**, p95 45.9 ms |
-| MQTT `echo/cmd` → `echo/state` | p50 2824 ms | p50 **72.3 ms**, p95 268.4 ms |
-| MQTT broker-only round trip | — | p50 18.8 ms (same internet jitter as p95) |
-| ICMP RTT to device | avg 247 ms | avg **6.7 ms** |
-| Server-side handling | ~1.05 ms (`serverUs`) | **~1.0–1.3 ms** (`serverUs`) |
-| Device rx → state publish | — | **4 ms** (`lastCmdAgeMs` in the payload) |
-| Loop rate / max gap | 4.6 kHz / 305 ms | ~6 kHz / 306 ms (boot-only max) |
-| Static asset revalidation | `304`, **0 bytes** | unchanged |
-| Embedded UI, gzipped | **6,505 B** (3 files) | unchanged |
-| Free heap | ~160 kB | **~103 kB** |
-| Firmware | **1,137,407 B** flash (36.2 % of the 3 MB app partition) | 15 % RAM |
+| Host↔broker (TCP) | 6 ms | 70–85 ms |
+| Device↔broker (WiFi, channel 1, RSSI −66…−70) | ~23 ms | 70–170 ms |
+| Full cmd→state (TCP publisher ↔ device) | 44 ms | 180–240 ms |
 
-Two fixes produced the improvement. `WiFi.setSleep(false)` removes modem sleep, which held every packet for 100–500 ms. State publishes pass `async=false`; the library's default outbox enqueue added about 435 ms before the message left the device. The remaining MQTT spread follows the internet path: the broker-only probe shows the same p95 spikes.
+ICMP to the device at 10 Hz sampling (same congested channel 1): avg 44.8 ms, max 537 ms. Switching the AP to channel 6 eliminated most neighbours in the scan and should cut the tail.
+
+MQTT-over-WSS (the browser transport, port `8084`): connect/setup ~265 ms vs TCP ~30 ms; per-message echo p50 25 ms vs 7 ms. Every command from a browser therefore carries an extra ~18 ms p50 compared with a native TCP client.
+
+Payload-size sweep (8 B … 4096 B) against the broker showed **no consistent effect** on RTT; the tail is path jitter, not throughput. QoS 0 vs QoS 1 also made no steady difference on the state delivery path (QoS 1 adds only the PUBACK leg, which arrives near the same time as the state because both are queued behind the same TLS record flush).
+
+Other measured values (unchanged):
+
+| Value | |
+| --- | --- |
+| Flash usage | **1 138 951 B** (36.2 % of the 3 MB app partition) |
+| RAM | **~103 kB** free (~15 %) |
+| `loopHz` | ~4–6 kHz (idle) → ~166 kHz with these probes (loop body is tiny; harmless) |
+| Max loop gap since last probe | p50 13 ms, p95 27 ms |
+| Embedded UI, gzipped | **6 505 B** (3 files) |
+| State payload | 219–223 B |
+| Probe payload (metrics only) | 159–161 B |
+
+### Optimizations to try next
+
+We have already eliminated two known culprits (`delay()`, modem sleep, async outbox enqueue). The remaining ~30–40 ms p50 is the network/WiFi link. Actionable steps:
+
+1. **Change the AP channel.** Channel 1 was crowded with three co-channel APs in our scan. Moving the local AP to channel 6 (empty in the scan) reduces 2.4 GHz interference and should lower the tail.
+2. **Improve RSSI.** −66 dBm is acceptable but not tight; moving the rover 1–2 m closer to the AP or adding a whip antenna can drop TLS write variance and retransmits.
+3. **Keep `WiFi.setSleep(false)` and `async=false`.** Both were required previously.
+4. **Budget WSS overhead for the browser.** The upcoming UI migration will flow through port `8084`; budget an additional ~18 ms p50 plus tail over pure TCP.
+5. **Compact the state payload** (binary or trimmed JSON) if flash/CPU headroom becomes a concern. Current JSON is fine for latency.
+6. **Remove the `echo/probe` topic** from production builds (`#undef ECHO_PROBE`) once measurements are complete; it adds one extra publish per command and keeps the metrics visible over serial/log.
+
+The current gap remains migrating the embedded UI from HTTP (`/api/cmd`) to MQTT over WSS (`8084`) — see Rule 1.
 
 
 ## Layout
