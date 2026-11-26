@@ -4,7 +4,17 @@ Guidance for agents working in this repository.
 
 ## What this is
 
-ESP32 Arduino firmware (`src/main.cpp`) that serves a Vite + Tailwind frontend from flash and accepts commands over HTTP and MQTT. The frontend is embedded as a generated C++ header, so firmware and UI ship as one `.bin`.
+ESP32 Arduino firmware (`src/main.cpp`) that serves a Vite + Tailwind frontend from flash and accepts control over MQTT. The frontend is embedded as a generated C++ header, so firmware and UI ship as one `.bin`.
+
+## Rule 1 — control path
+
+All motion commands travel over the internet to the MQTT broker. The rover is controllable only while its MQTT session to EMQX (`mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`) is up.
+
+- MQTT is the control protocol: publish `echo/cmd`, subscribe `echo/state` and `echo/availability`.
+- HTTP and WebSocket are not control channels. `POST /api/cmd` is a bring-up diagnostic and is slated for removal. Do not add a LAN-only control fallback.
+- A browser dashboard (embedded or Vercel-hosted) reaches the broker with MQTT over WSS on port `8084`. That is still MQTT; WSS only substitutes for raw TCP in the browser. Do not implement a custom WebSocket or HTTP command channel.
+- When the internet or the broker is down, the rover must stay stopped. The 1200 ms command timeout zeroes the motors; keep that behaviour.
+- **Current gap:** the embedded UI still calls `/api/cmd` over HTTP. Migrating it to MQTT over WSS `8084` is the next task. Evaluate control latency from the MQTT bench row, never from the HTTP row.
 
 ## Commands
 
@@ -48,7 +58,7 @@ This project directory is read-write. Paths outside it are read-only: inspect an
 ## Verifying changes
 
 1. `pio test -e native` for control-logic changes.
-2. `pio run` for firmware changes; expect flash ~1.02 MB / 32 % of 3 MB.
-3. On hardware, `curl /api/status` and check `loopHz` and `loopMaxGapMs` stay sane, and that a command still expires to `stop`.
+2. `pio run` for firmware changes; expect flash ~1.14 MB / 36 % of 3 MB.
+3. On hardware, `curl /api/status` and check `loopHz` and `loopMaxGapMs` stay sane. Verify control through MQTT (`echo/cmd` → `echo/state`) and that a command still expires to `stop`. The HTTP `/api/cmd` row is a diagnostic only.
 
 Report measured numbers from tool output. Do not claim a fix without a build, test, or device result behind it.

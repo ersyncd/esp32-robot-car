@@ -7,6 +7,16 @@ ESP32 rover firmware with the control UI compiled into the same binary, plus MQT
 - **PsychicMqttClient** speaks MQTT over TLS to EMQX Serverless.
 - **Non-blocking.** `loop()` never calls `delay()` and never waits: motor ramps, WiFi retries, MQTT telemetry and safety timeouts are all `millis()`-gated.
 
+## Control path (rule 1)
+
+Every motion command travels over the internet to the MQTT broker. The rover is controllable only while its MQTT session to EMQX (`mqtts://…:8883`) is up.
+
+- The control protocol is MQTT: publish `echo/cmd`, subscribe to `echo/state` and `echo/availability`.
+- HTTP and WebSocket are not control channels. `POST /api/cmd` exists for bring-up diagnostics and is slated for removal; LAN-only control is unsupported.
+- A browser dashboard (embedded here or deployed on Vercel) reaches the broker with MQTT over WebSocket/TLS on port `8084`. That is still MQTT; the WebSocket layer only substitutes for raw TCP inside the browser. Do not build a custom WebSocket or HTTP command channel.
+- If the internet or the broker is unavailable, the rover must stay stopped. No commands arrive, and the 1200 ms safety timeout zeroes the motors.
+- **Current gap:** the embedded UI still calls `/api/cmd` over HTTP. Migrating it to MQTT over WSS `8084` is the next task; until then, treat the UI as a local diagnostic.
+
 ## Hardware
 
 L298N motor driver wired to an ESP32 Dev Module:
@@ -28,7 +38,7 @@ Remove the ENA/ENB jumpers on the L298N so the ESP32 drives the enable pins.
 1. `cp src/secrets.h.example src/secrets.h` and fill in WiFi and MQTT credentials.
 2. `pio run -t upload` — the pre-build script installs pnpm deps if needed, builds the UI, regenerates `include/svelteesp32.h`, then compiles and flashes.
 
-Without `src/secrets.h` the firmware still builds and boots into a setup access point (`echo-setup` / `echo-setup`, UI at `http://192.168.4.1/`), which is enough to check the UI on real hardware.
+Without `src/secrets.h` the firmware still builds and boots into a setup access point (`echo-setup` / `echo-setup`, UI at `http://192.168.4.1/`), which is enough to check the UI on real hardware. The setup AP is diagnostic only; it is not a control path (rule 1).
 
 ## Frontend
 
@@ -48,18 +58,18 @@ pnpm 12 reads its settings from `web/pnpm-workspace.yaml`; the lockfile pins exa
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/status` | telemetry: uptime, RSSI, IP, MQTT state, heap, loop rate, max loop gap, command count, motor outputs |
-| `POST` | `/api/cmd` | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}`; replies with server-side handling time in µs |
+| `POST` | `/api/cmd` | diagnostic only, not a control path (see rule 1); `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}`, replies with server-side handling time in µs |
 | `GET` | `/` and `/assets/*` | embedded UI, gzip + `ETag` (304 on revalidation) |
 
 `POST` to a static asset path returns `405`, and unknown paths fall through to `index.html`.
 
 ## MQTT
 
-EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS validated against `emqxsl-ca.crt` (embedded via `src/emqx_ca.h`). Username `echo-team`. The WebSocket port `8084` is unused: the embedded UI talks to the device directly over HTTP.
+EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS validated against `emqxsl-ca.crt` (embedded via `src/emqx_ca.h`). Username `echo-team`. This is the control path (rule 1). Port `8084` is the MQTT-over-WSS endpoint for browser dashboards; the current embedded UI still uses HTTP and is pending migration.
 
 | Topic | Direction | Payload |
 | --- | --- | --- |
-| `echo/cmd` | subscribe (QoS 1) | same JSON as `POST /api/cmd` |
+| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}` |
 | `echo/state` | publish (retained) | `/api/status` payload, at most every 5 s plus immediately after a command |
 | `echo/availability` | publish (retained, LWT) | `online` / `offline` |
 
@@ -71,13 +81,13 @@ EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS val
 
 ```bash
 pio test -e native                      # control logic: mixing, clamping, ramping, timeout wrap
-python3 tools/bench.py --host 192.168.4.1            # HTTP latency
-ECHO_MQTT_PASSWORD=... python3 tools/bench.py --host 192.168.4.1   # + MQTT round trip
+python3 tools/bench.py --host 192.168.4.1            # HTTP latency (LAN diagnostic)
+ECHO_MQTT_PASSWORD=... python3 tools/bench.py --host 192.168.4.1   # + MQTT round trip (control path)
 ```
 
-`tools/bench.py` reports min/p50/p95/max for `POST /api/cmd` and for a `echo/cmd` → `echo/state` round trip, and prints device loop health before and after so regressions show up as numbers.
+`tools/bench.py` reports min/p50/p95/max for `POST /api/cmd` and for an `echo/cmd` → `echo/state` round trip, and prints device loop health before and after so regressions show up as numbers. Judge control latency from the MQTT row; the HTTP row is a LAN diagnostic.
 
-Measured on a DOIT ESP32 DevKit V1 over the LAN (host and device on the same 2.4 GHz AP, RSSI about −73 dBm), n=20:
+Measured on a DOIT ESP32 DevKit V1, n=20, host and device on the same 2.4 GHz AP (RSSI about −73 dBm). The MQTT rows are the control path; the HTTP rows are LAN diagnostics:
 
 | Metric | Before | After |
 | --- | --- | --- |

@@ -4,6 +4,10 @@
 
 Initial single-binary rover firmware.
 
+### Decisions
+
+- Rule 1: all motion commands travel over the internet through EMQX MQTT (TLS 8883). HTTP and WebSocket are not control channels. The embedded UI currently calls `/api/cmd` over HTTP and must migrate to MQTT over WSS 8084; until then it is a diagnostic UI. If the broker is unreachable, the rover stays stopped.
+
 ### Added
 
 - Vite + Tailwind CSS 4 mobile-first control UI (hold-to-drive D-pad, speed slider, live telemetry, latency readout).
