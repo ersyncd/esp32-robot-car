@@ -15,7 +15,7 @@ Every motion command travels over the internet to the MQTT broker. The rover is 
 - HTTP and WebSocket are not control channels. `POST /api/cmd` exists for bring-up diagnostics and is slated for removal; LAN-only control is unsupported.
 - A browser dashboard (embedded here or deployed on Vercel) reaches the broker with MQTT over WebSocket/TLS on port `8084`. That is still MQTT; the WebSocket layer only substitutes for raw TCP inside the browser. Do not build a custom WebSocket or HTTP command channel.
 - If the internet or the broker is unavailable, the rover must stay stopped. No commands arrive, and the 1200 ms safety timeout zeroes the motors.
-- **Current gap:** the embedded UI still calls `/api/cmd` over HTTP. Migrating it to MQTT over WSS `8084` is the next task; until then, treat the UI as a local diagnostic.
+- The embedded UI speaks MQTT over WSS `8084` directly (`web/src/main.ts`). `POST /api/cmd` remains a bring-up diagnostic only.
 
 ## Hardware
 
@@ -33,6 +33,18 @@ L298N motor driver wired to an ESP32 Dev Module:
 
 Remove the ENA/ENB jumpers on the L298N so the ESP32 drives the enable pins.
 
+### Sensors, servos and storage
+
+| Device | Signal | ESP32 GPIO | Notes |
+| --- | --- | --- | --- |
+| MLX90614 | SDA / SCL | 21 / 22 | I2C address `0x5A` |
+| DS3231 RTC | SDA / SCL | 21 / 22 | I2C address `0x68`, same bus as the MLX90614 |
+| microSD | SCK / MISO / MOSI / CS | 18 / 19 / 23 / 5 | ESP32 VSPI defaults; card powered from 3V3 |
+| MG995 pan | PWM | 16 | signal only |
+| MG995 tilt | PWM | 17 | signal only |
+
+The servos share the LEDC peripheral with the motors but run at 50 Hz on their own timer, while the motor channels stay at 20 kHz. Power the two MG995s from an external 5–6 V supply and tie its ground to the ESP32 ground; do not run them from the board's 5 V pin.
+
 ## Setup
 
 1. `cp src/secrets.h.example src/secrets.h` and fill in WiFi and MQTT credentials.
@@ -45,7 +57,7 @@ Without `src/secrets.h` the firmware still builds and boots into a setup access 
 ```bash
 cd web
 pnpm install
-pnpm dev          # hot reload; proxies /api to $ECHO_DEVICE (default http://echo.local)
+pnpm dev          # hot reload; the UI talks to the broker directly, no proxy
 pnpm build        # writes dist/, which the PlatformIO script embeds
 ```
 
@@ -65,14 +77,26 @@ pnpm 12 reads its settings from `web/pnpm-workspace.yaml`; the lockfile pins exa
 
 ## MQTT
 
-EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS validated against `emqxsl-ca.crt` (embedded via `src/emqx_ca.h`). Username `echo-team`. This is the control path (rule 1). Port `8084` is the MQTT-over-WSS endpoint for browser dashboards; the current embedded UI still uses HTTP and is pending migration.
+EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS validated against `emqxsl-ca.crt` (embedded via `src/emqx_ca.h`). Username `echo-team`. This is the control path (rule 1). Port `8084` is the MQTT-over-WSS endpoint the embedded dashboard uses.
 
 | Topic | Direction | Payload |
 | --- | --- | --- |
-| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}` — set `"probe":true` on one-off measurements to receive a matching `echo/probe` message with microsecond phase timestamps |
-| `echo/state` | publish (retained) | `/api/status` payload, at most every 5 s plus immediately after a command |
+| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}`; add `"pan":0-180` / `"tilt":0-180` for the servos. A message with only `pan`/`tilt` moves the servos and leaves the motors untouched. Set `"probe":true` on one-off measurements to receive a matching `echo/probe` message with microsecond phase timestamps |
+| `echo/state` | publish (retained) | state JSON (also served at `/api/status`), at most every 5 s plus immediately after a command |
+| `echo/telemetry` | publish (QoS 0) | `{tObj,tAmb,rtc,rtcOk,i2cOk,sdOk,logLines,alert,thresholdC,alertEnabled,pan,tilt,telemetryMs,logMs,alertUrl,heap,rssi,drops}` every `telemetryMs` (default 2000) |
+| `echo/config` | subscribe (QoS 1, retained) | `{thresholdC,telemetryMs,logMs,alertEnabled,alertUrl}` persisted to NVS; `{epoch}` sets the DS3231 clock and is published non-retained |
+| `echo/alert` | publish (QoS 1) | `{device,temperature,ambient,threshold,rtc,uptimeMs}` once per upward threshold crossing (2 °C hysteresis) |
 | `echo/availability` | publish (retained, LWT) | `online` / `offline` |
 | `echo/probe` | publish (non-retained, diagnostic only) | `{cmdCount, rxUs, parseUs, applyUs, loopWaitUs, statusUs, pubUs, pubRet, loopGapUs, heap, rssi}`; published once per matched probe command, after the state |
+
+### Sensors, logging and threshold alerts
+
+- **Sampling.** Object/ambient temperature and the RTC clock are read every `telemetryMs` (default 2 s) from `loop()`. A missing or failing sensor sets `i2cOk:false` and does not stop the rover.
+- **microSD.** Rows are appended to `/echo_log.csv` with the header `ms,iso8601,tObj,tAmb,move,speed,pan,tilt,alert`.
+- **Alert.** When the object temperature crosses `thresholdC` (default 50 °C) the device publishes `echo/alert` and `PATCH`es the JSON to `alertUrl` (default the `missions/team17.json` Firebase node). A 2 °C hysteresis stops it re-firing on sensor noise; `alertEnabled:false` suppresses both.
+- **Blocking I/O stays off the loop.** SD appends and the TLS `PATCH` run in a FreeRTOS worker task fed by an 8-slot queue. `loop()` only enqueues, so the motor ramp and the 1200 ms safety timeout keep their cadence. The worker skips the upload when free heap is below 60 kB.
+
+The Firebase upload uses `WiFiClientSecure::setInsecure()` because that endpoint's certificate chain rotates; pin a CA if the endpoint becomes fixed.
 
 ## Safety behaviour
 
@@ -81,7 +105,7 @@ EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS val
 ## Testing
 
 ```bash
-pio test -e native                      # control logic: mixing, clamping, ramping, timeout wrap
+pio test -e native                      # mixing, clamping, ramping, timeout wrap, servo mapping, threshold hysteresis
 python3 tools/bench.py --host <ip>      # HTTP latency (LAN diagnostic)
 ECHO_MQTT_PASSWORD=... python3 tools/bench.py --host <ip>   # + MQTT round trip (control path)
 ```
@@ -121,8 +145,8 @@ Other measured values (unchanged):
 
 | Value | |
 | --- | --- |
-| Flash usage | **1 138 951 B** (36.2 % of the 3 MB app partition) |
-| RAM | **~103 kB** free (~15 %) |
+| Flash usage | **1 384 015 B** (44.0 % of the 3 MB app partition) |
+| RAM (static) | **52 292 B** (16.0 % of 327 680 B); the earlier build left ~103 kB heap free at runtime |
 | `loopHz` | ~4–6 kHz (idle) → ~166 kHz with these probes (loop body is tiny; harmless) |
 | Max loop gap since last probe | p50 13 ms, p95 27 ms |
 | Embedded UI, gzipped | **6 505 B** (3 files) |
@@ -140,13 +164,13 @@ We have already eliminated two known culprits (`delay()`, modem sleep, async out
 5. **Compact the state payload** (binary or trimmed JSON) if flash/CPU headroom becomes a concern. Current JSON is fine for latency.
 6. **Remove the `echo/probe` topic** from production builds (`#undef ECHO_PROBE`) once measurements are complete; it adds one extra publish per command and keeps the metrics visible over serial/log.
 
-The current gap remains migrating the embedded UI from HTTP (`/api/cmd`) to MQTT over WSS (`8084`) — see Rule 1.
+The embedded UI now uses MQTT over WSS (`8084`); `/api/cmd` survives only as a diagnostic.
 
 
 ## Layout
 
 ```
-src/main.cpp        firmware: HTTP routes, MQTT wiring, motor control, safety timeout
+src/main.cpp        firmware: HTTP routes, MQTT wiring, motors/servos, sensors, SD log, alert worker
 src/echo_core.h     pure control logic, shared with the host unit test
 src/emqx_ca.h       EMQX root CA as a C string (generated from emqxsl-ca.crt)
 include/            generated svelteesp32.h (git-ignored, built by tools/build_web.py)

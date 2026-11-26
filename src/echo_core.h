@@ -34,4 +34,31 @@ inline bool commandExpired(uint32_t now, uint32_t lastCommand, uint32_t timeoutM
   return (now - lastCommand) >= timeoutMs;
 }
 
+// Servos: MG995 accepts 500-2500 us, 1500 us is centre.
+inline int clampAngle(int deg) { return deg < 0 ? 0 : (deg > 180 ? 180 : deg); }
+
+inline int servoPulseUs(int deg, int minUs = 500, int maxUs = 2500) {
+  return minUs + (clampAngle(deg) * (maxUs - minUs)) / 180;
+}
+
+// Duty for an LEDC channel at 50 Hz (20 ms period). Default maxDuty is 16-bit.
+inline uint32_t servoDuty(int pulseUs, uint32_t maxDuty = 65535u) {
+  return (static_cast<uint32_t>(pulseUs) * maxDuty) / 20000u;
+}
+
+// Edge-triggered threshold alarm with hysteresis. `latched` must start false and
+// stays true until the reading drops below threshold - hysteresis, so a noisy
+// sensor sitting on the threshold fires once instead of on every sample.
+inline bool crossedThreshold(float current, float threshold, float hysteresis, bool& latched) {
+  if (latched) {
+    if (current < threshold - hysteresis) latched = false;
+    return false;
+  }
+  if (current >= threshold) {
+    latched = true;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace echo

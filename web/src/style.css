@@ -14,3 +14,27 @@
 html {
   -webkit-tap-highlight-color: transparent;
 }
+
+/* Fullscreen console, YouTube style. The two-column body only makes sense in
+   landscape, which is why main.ts asks for an orientation lock on entry. */
+.console:fullscreen {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  border-radius: 0;
+  padding: 1.25rem;
+  background: #020617;
+}
+
+.console:fullscreen .console-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1.5rem;
+  align-content: center;
+}
+
+.console:fullscreen .dpad {
+  font-size: 1.75rem;
+}

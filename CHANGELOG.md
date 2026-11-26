@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.0 — 2026-11-22
+
+Sensors, servos, SD logging, threshold alerts; the embedded UI now speaks MQTT over WSS.
+
+### Added
+
+- MLX90614 (`0x5A`) and DS3231 (`0x68`) on `SDA=21` / `SCL=22`, sampled every `telemetryMs` (default 2 s) from `loop()`.
+- microSD CSV logging to `/echo_log.csv` on the ESP32 VSPI pins (`SCK=18, MISO=19, MOSI=23, CS=5`).
+- Two MG995 servos (pan `16`, tilt `17`) driven by core LEDC at 50 Hz / 16-bit, controlled from `echo/cmd` `pan`/`tilt`.
+- `echo/telemetry` (every 2 s), `echo/config` (retained, persisted to NVS) and `echo/alert` topics.
+- Threshold upload: an upward crossing of `thresholdC` (default 50 °C, 2 °C hysteresis) publishes `echo/alert` and `PATCH`es JSON to the configured Firebase node (default `missions/team17.json`).
+- `epoch` on `echo/config` sets the DS3231 clock.
+- `echo-worker` FreeRTOS task: SD appends and the TLS `PATCH` run off the control loop through an 8-slot queue.
+- Dashboard: temperature/RTC/SD panel, pan/tilt sliders, alert and logging config, alert banner, and a YouTube-style fullscreen button that requests landscape orientation.
+- `web/vercel.json` for deploying the dashboard.
+
+### Changed
+
+- The embedded dashboard dropped `/api/status` polling and `/api/cmd`; it connects to EMQX over WSS `8084`, publishes `echo/cmd`, and subscribes to `echo/state`, `echo/telemetry` and `echo/alert`.
+- Broker credentials come from `ECHO_MQTT_*` build-time env vars, with local fallbacks.
+- `echo/cmd` treats `move`/`speed` as optional, so a servo-only message no longer stops the motors.
+
+### Fixed
+
+- `emqxsl-ca.crt` was tracked in git; it is now ignored.
+- `HTTPClient::PATCH` requires a non-const buffer; the alert upload casts accordingly.
+
+### Verified
+
+- `pio test -e native`: existing assertions plus servo pulse/duty mapping and threshold hysteresis.
+- `pio run`: 1 384 015 B (44.0 % of the 3 MB partition); RAM 52 292 B (16.0 %).
+- `pnpm build`: 349.95 kB JS (108.97 kB gzip).
+- Not hardware-verified: LEDC servo/motor coexistence, servo travel, SD file contents, and a live Firebase `PATCH` result.
+
 ## 0.1.0 — 2026-11-22
 
 Initial single-binary rover firmware.

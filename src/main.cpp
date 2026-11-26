@@ -1,9 +1,17 @@
 #include <Arduino.h>
+#include <Adafruit_MLX90614.h>
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
+#include <HTTPClient.h>
+#include <Preferences.h>
 #include <PsychicHttp.h>
 #include <PsychicMqttClient.h>
+#include <RTClib.h>
+#include <SD.h>
+#include <SPI.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <Wire.h>
 #include <esp_heap_caps.h>
 
 #include "echo_core.h"
@@ -23,6 +31,16 @@
   #define ECHO_AP_PASS "echo-setup"
 #endif
 
+// Firebase Realtime Database node for threshold alerts. PATCH merges into the node,
+// so the record survives without rewriting siblings. Editable at runtime via echo/config.
+#ifndef ECHO_ALERT_URL
+  #define ECHO_ALERT_URL \
+    "https://garudaoperationiot-default-rtdb.asia-southeast1.firebasedatabase.app/missions/team17.json"
+#endif
+#ifndef ECHO_TEAM
+  #define ECHO_TEAM "team17"
+#endif
+
 namespace {
 
 // L298N wiring from the reference pin map.
@@ -33,9 +51,28 @@ constexpr uint8_t PIN_IN4 = 33;
 constexpr uint8_t PIN_ENA = 14;
 constexpr uint8_t PIN_ENB = 12;
 
+// MLX90614 (0x5A) and DS3231 (0x68) share one I2C bus.
+constexpr uint8_t PIN_SDA = 21;
+constexpr uint8_t PIN_SCL = 22;
+
+// microSD on SPI. These are the ESP32 VSPI defaults, so the module wires straight in.
+constexpr uint8_t PIN_SD_SCK = 18;
+constexpr uint8_t PIN_SD_MISO = 19;
+constexpr uint8_t PIN_SD_MOSI = 23;
+constexpr uint8_t PIN_SD_CS = 5;
+
+// MG995 signal wires. Power comes from a separate 5-6 V supply, not the board.
+constexpr uint8_t PIN_SERVO_PAN = 16;
+constexpr uint8_t PIN_SERVO_TILT = 17;
+
 constexpr uint32_t PWM_HZ = 20000;
 constexpr uint8_t PWM_BITS = 8;
 constexpr int PWM_MAX = 255;
+
+// 50 Hz with 16-bit duty: 20000 us period maps to 65535 counts.
+constexpr uint32_t SERVO_HZ = 50;
+constexpr uint8_t SERVO_BITS = 16;
+constexpr uint32_t SERVO_MAX_DUTY = (1u << SERVO_BITS) - 1u;
 
 constexpr uint32_t CMD_TIMEOUT_MS = 1200;   // hold-to-drive: stop when commands stop
 constexpr uint32_t RAMP_STEP = 25;          // percent per ramp tick
@@ -43,23 +80,46 @@ constexpr uint32_t RAMP_INTERVAL_MS = 15;
 constexpr uint32_t STATE_HEARTBEAT_MS = 5000;
 constexpr uint32_t WIFI_RETRY_MS = 5000;
 
+constexpr float THRESHOLD_C_DEFAULT = 50.0f;
+constexpr float THRESHOLD_HYSTERESIS_C = 2.0f;
+constexpr uint32_t TELEMETRY_MS_DEFAULT = 2000;
+constexpr uint32_t LOG_MS_DEFAULT = 1000;
+
+constexpr size_t JOB_TEXT_MAX = 224;
+constexpr size_t LOG_QUEUE_DEPTH = 8;
+constexpr uint32_t ALERT_MIN_FREE_HEAP = 60000;  // a TLS handshake needs ~40 kB
+
+constexpr const char* LOG_PATH = "/echo_log.csv";
+constexpr const char* LOG_HEADER = "ms,iso8601,tObj,tAmb,move,speed,pan,tilt,alert";
+
 constexpr const char* MQTT_HOST = "z16bf613.ala.asia-southeast1.emqxsl.com";
 constexpr const char* TOPIC_CMD = "echo/cmd";
 constexpr const char* TOPIC_STATE = "echo/state";
 constexpr const char* TOPIC_PROBE = "echo/probe";
+constexpr const char* TOPIC_TELEMETRY = "echo/telemetry";
+constexpr const char* TOPIC_CONFIG = "echo/config";
+constexpr const char* TOPIC_ALERT = "echo/alert";
 constexpr const char* TOPIC_AVAILABILITY = "echo/availability";
 constexpr const char* AP_SSID = "echo-setup";
 
 constexpr bool MQTT_ENABLED = sizeof(ECHO_MQTT_PASS) > 1;
 
+constexpr size_t ALERT_URL_MAX = 160;
+static_assert(sizeof(ECHO_ALERT_URL) <= ALERT_URL_MAX, "ECHO_ALERT_URL does not fit in Shared");
+
 PsychicHttpServer server(80);
 PsychicMqttClient mqtt;
+Adafruit_MLX90614 mlx;
+RTC_DS3231 rtc;
+Preferences prefs;
 
 struct Shared {
   echo::Motors target;
   echo::Motors actual;
   char move[8] = "stop";
   int speed = 60;
+  int pan = 90;
+  int tilt = 90;
   uint32_t lastCommand = 0;
   uint32_t cmdCount = 0;
   uint64_t rxUs = 0;        // esp_timer at MQTT callback entry
@@ -69,10 +129,42 @@ struct Shared {
   uint32_t probeCmd = 0;    // nonzero: emit echo/probe after the next state
   bool dirty = false;
   bool mqttConnected = false;
+
+  // Config, persisted to NVS.
+  float thresholdC = THRESHOLD_C_DEFAULT;
+  uint32_t telemetryMs = TELEMETRY_MS_DEFAULT;
+  uint32_t logMs = LOG_MS_DEFAULT;
+  bool alertEnabled = true;
+  char alertUrl[ALERT_URL_MAX] = ECHO_ALERT_URL;
+
+  // Last sensor sample.
+  float tObj = NAN;
+  float tAmb = NAN;
+  char rtcIso[24] = "";
+  bool rtcOk = false;
+  bool i2cOk = false;
+  bool sdOk = false;
+  uint32_t logLines = 0;
+  bool alertActive = false;
+
+  uint32_t pendingEpoch = 0;  // applied in loop() so I2C stays on one task
 };
 
 Shared shared;
 portMUX_TYPE sharedMux = portMUX_INITIALIZER_UNLOCKED;
+
+enum class JobType : uint8_t { LogLine, AlertPost };
+struct Job {
+  JobType type;
+  char text[JOB_TEXT_MAX];
+};
+
+QueueHandle_t jobQueue = nullptr;
+uint32_t jobsDropped = 0;
+
+bool mlxReady = false;
+bool rtcReady = false;
+bool sdReady = false;
 
 uint32_t loopMaxGapUs = 0;
 uint32_t loopMaxGapProbeUs = 0;  // reset after each probe, so publish gaps are visible
@@ -81,6 +173,11 @@ uint32_t lastLoopUs = 0;
 uint32_t lastRampMs = 0;
 uint32_t lastStateMs = 0;
 uint32_t lastWifiAttemptMs = 0;
+uint32_t lastSampleMs = 0;
+uint32_t lastLogMs = 0;
+int servoPanApplied = -1;
+int servoTiltApplied = -1;
+bool alertLatched = false;
 bool networkUp = false;
 bool apMode = false;
 bool serverStarted = false;
@@ -111,6 +208,10 @@ void driveMotors(const echo::Motors& motors) {
   writeMotor(PIN_IN3, PIN_IN4, PIN_ENB, motors.right);
 }
 
+void writeServo(uint8_t pin, int angle) {
+  ledcWrite(pin, echo::servoDuty(echo::servoPulseUs(angle), SERVO_MAX_DUTY));
+}
+
 void applyCommand(const char* move, int speed, bool probe = false, uint64_t rxUs = 0,
                   uint32_t parseUs = 0) {
   const uint32_t applyStart = micros();
@@ -135,6 +236,102 @@ void applyCommand(const char* move, int speed, bool probe = false, uint64_t rxUs
   portEXIT_CRITICAL(&sharedMux);
 }
 
+void applyServoCommand(int pan, int tilt) {
+  portENTER_CRITICAL(&sharedMux);
+  shared.pan = echo::clampAngle(pan);
+  shared.tilt = echo::clampAngle(tilt);
+  shared.dirty = true;
+  portEXIT_CRITICAL(&sharedMux);
+}
+
+void loadConfig() {
+  prefs.begin("echo", true);
+  const float threshold = prefs.getFloat("thr", THRESHOLD_C_DEFAULT);
+  const uint32_t telemetryMs = prefs.getUInt("telMs", TELEMETRY_MS_DEFAULT);
+  const uint32_t logMs = prefs.getUInt("logMs", LOG_MS_DEFAULT);
+  const bool alertEnabled = prefs.getBool("alert", true);
+  const String url = prefs.getString("url", ECHO_ALERT_URL);
+  prefs.end();
+
+  char urlBuf[ALERT_URL_MAX];
+  snprintf(urlBuf, sizeof(urlBuf), "%s", url.c_str());
+
+  portENTER_CRITICAL(&sharedMux);
+  shared.thresholdC = threshold;
+  shared.telemetryMs = telemetryMs < 250 ? 250 : telemetryMs;
+  shared.logMs = logMs < 250 ? 250 : logMs;
+  shared.alertEnabled = alertEnabled;
+  memcpy(shared.alertUrl, urlBuf, sizeof(urlBuf));
+  portEXIT_CRITICAL(&sharedMux);
+}
+
+void saveConfig() {
+  const Shared s = snapshot();
+  prefs.begin("echo", false);
+  prefs.putFloat("thr", s.thresholdC);
+  prefs.putUInt("telMs", s.telemetryMs);
+  prefs.putUInt("logMs", s.logMs);
+  prefs.putBool("alert", s.alertEnabled);
+  prefs.putString("url", s.alertUrl);
+  prefs.end();
+}
+
+// Config arrives on echo/config (retained), so the device picks up the last values
+// as soon as it subscribes. NVS is written only when something actually changed.
+void applyConfig(JsonVariantConst body) {
+  const Shared cur = snapshot();
+
+  float threshold = cur.thresholdC;
+  uint32_t telemetryMs = cur.telemetryMs;
+  uint32_t logMs = cur.logMs;
+  bool alertEnabled = cur.alertEnabled;
+  char url[ALERT_URL_MAX];
+  snprintf(url, sizeof(url), "%s", cur.alertUrl);
+  uint32_t epoch = 0;
+
+  const JsonVariantConst thresholdJson = body["thresholdC"];
+  const JsonVariantConst telemetryJson = body["telemetryMs"];
+  const JsonVariantConst logJson = body["logMs"];
+  const JsonVariantConst alertJson = body["alertEnabled"];
+  const JsonVariantConst urlJson = body["alertUrl"];
+  const JsonVariantConst epochJson = body["epoch"];
+
+  // is<float>/is<long long> accept any JSON number, so 50 and 50.5 both work and a
+  // 32-bit epoch above INT32_MAX is not rejected.
+  if (thresholdJson.is<float>()) threshold = thresholdJson.as<float>();
+  if (telemetryJson.is<long long>()) telemetryMs = telemetryJson.as<uint32_t>();
+  if (logJson.is<long long>()) logMs = logJson.as<uint32_t>();
+  if (alertJson.is<bool>()) alertEnabled = alertJson.as<bool>();
+  if (urlJson.is<const char*>()) snprintf(url, sizeof(url), "%s", urlJson.as<const char*>());
+  // Refuse implausible epochs: 1.6e9 is 2020-09, anything less means a bad client.
+  if (epochJson.is<long long>() && epochJson.as<uint32_t>() > 1600000000u) {
+    epoch = epochJson.as<uint32_t>();
+  }
+
+  telemetryMs = telemetryMs < 250 ? 250 : telemetryMs;
+  logMs = logMs < 250 ? 250 : logMs;
+
+  const bool changed = threshold != cur.thresholdC || telemetryMs != cur.telemetryMs ||
+                       logMs != cur.logMs || alertEnabled != cur.alertEnabled ||
+                       strcmp(url, cur.alertUrl) != 0;
+
+  portENTER_CRITICAL(&sharedMux);
+  shared.thresholdC = threshold;
+  shared.telemetryMs = telemetryMs;
+  shared.logMs = logMs;
+  shared.alertEnabled = alertEnabled;
+  memcpy(shared.alertUrl, url, sizeof(url));
+  if (epoch) shared.pendingEpoch = epoch;
+  portEXIT_CRITICAL(&sharedMux);
+
+  if (changed) {
+    saveConfig();
+    Serial.printf("[cfg] threshold=%.1f telemetry=%lu log=%lu alert=%d\n", threshold,
+                  static_cast<unsigned long>(telemetryMs),
+                  static_cast<unsigned long>(logMs), alertEnabled ? 1 : 0);
+  }
+}
+
 String statusJson() {
   const Shared state = snapshot();
   const uint32_t now = millis();
@@ -152,6 +349,11 @@ String statusJson() {
   doc["right"] = state.actual.right;
   doc["speed"] = state.speed;
   doc["move"] = state.move;
+  doc["pan"] = state.pan;
+  doc["tilt"] = state.tilt;
+  doc["sdOk"] = state.sdOk;
+  doc["i2cOk"] = state.i2cOk;
+  doc["logLines"] = state.logLines;
   doc["lastCmdAgeMs"] = state.cmdCount ? now - state.lastCommand : 0;
   doc["assets"] = SVELTEESP32_COUNT;
   doc["assetBytes"] = SVELTEESP32_SIZE_GZIP;
@@ -163,7 +365,14 @@ String statusJson() {
 
 void handleCommand(JsonVariantConst body, bool probe = false, uint64_t rxUs = 0,
                    uint32_t parseUs = 0) {
-  applyCommand(body["move"] | "stop", body["speed"] | 60, probe, rxUs, parseUs);
+  // Servo-only messages omit `move`, so they must not stop the motors as a side effect.
+  if (!body["move"].isNull() || !body["speed"].isNull()) {
+    applyCommand(body["move"] | "stop", body["speed"] | 60, probe, rxUs, parseUs);
+  }
+  if (!body["pan"].isNull() || !body["tilt"].isNull()) {
+    const Shared cur = snapshot();
+    applyServoCommand(body["pan"] | cur.pan, body["tilt"] | cur.tilt);
+  }
 }
 
 esp_err_t sendJson(PsychicResponse* response, const String& json, int code = 200) {
@@ -191,6 +400,152 @@ esp_err_t onCommand(PsychicRequest* request, PsychicResponse* response) {
   String out;
   serializeJson(reply, out);
   return sendJson(response, out);
+}
+
+// ---- background worker ----------------------------------------------------
+// SD appends and the TLS alert POST block for tens to hundreds of milliseconds, so
+// they run here. loop() only pushes onto the queue, which never blocks.
+
+void enqueue(JobType type, const char* text) {
+  if (!jobQueue) return;
+  Job job;
+  job.type = type;
+  snprintf(job.text, sizeof(job.text), "%s", text);
+  if (xQueueSend(jobQueue, &job, 0) != pdTRUE) {
+    jobsDropped++;
+    Serial.printf("[worker] queue full, dropped %lu\n", static_cast<unsigned long>(jobsDropped));
+  }
+}
+
+void writeLogLine(const char* line) {
+  if (!sdReady) return;
+  File file = SD.open(LOG_PATH, FILE_APPEND);
+  if (!file) {
+    Serial.println("[sd] open failed, logging disabled");
+    sdReady = false;
+    portENTER_CRITICAL(&sharedMux);
+    shared.sdOk = false;
+    portEXIT_CRITICAL(&sharedMux);
+    return;
+  }
+  if (file.size() == 0) file.println(LOG_HEADER);
+  file.println(line);
+  file.close();
+
+  portENTER_CRITICAL(&sharedMux);
+  shared.logLines++;
+  portEXIT_CRITICAL(&sharedMux);
+}
+
+void postAlert(const char* body) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (heap_caps_get_free_size(MALLOC_CAP_8BIT) < ALERT_MIN_FREE_HEAP) {
+    Serial.println("[alert] skipped: low heap");
+    return;
+  }
+
+  char url[ALERT_URL_MAX];
+  portENTER_CRITICAL(&sharedMux);
+  memcpy(url, shared.alertUrl, sizeof(url));
+  portEXIT_CRITICAL(&sharedMux);
+
+  // No pinned CA: the Firebase endpoint is Google-managed and its chain rotates.
+  // Accepted trade-off, documented in README; pin a CA if the endpoint is fixed.
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setConnectTimeout(4000);
+  http.setTimeout(6000);
+  if (!http.begin(client, url)) {
+    Serial.println("[alert] bad url");
+    return;
+  }
+  http.addHeader("Content-Type", "application/json");
+  const int code =
+      http.PATCH(reinterpret_cast<uint8_t*>(const_cast<char*>(body)), strlen(body));
+  Serial.printf("[alert] PATCH -> %d\n", code);
+  http.end();
+}
+
+void workerTask(void*) {
+  Job job;
+  for (;;) {
+    if (xQueueReceive(jobQueue, &job, portMAX_DELAY) != pdTRUE) continue;
+    if (job.type == JobType::LogLine) {
+      writeLogLine(job.text);
+    } else {
+      postAlert(job.text);
+    }
+  }
+}
+
+// ---- telemetry ------------------------------------------------------------
+
+void putFloat(JsonDocument& doc, const char* key, float value) {
+  if (isnan(value)) {
+    doc[key] = nullptr;
+  } else {
+    doc[key] = value;
+  }
+}
+
+void publishTelemetry() {
+  if (!mqtt.connected()) return;
+  const Shared s = snapshot();
+
+  JsonDocument doc;
+  putFloat(doc, "tObj", s.tObj);
+  putFloat(doc, "tAmb", s.tAmb);
+  doc["rtc"] = s.rtcIso[0] ? s.rtcIso : nullptr;
+  doc["rtcOk"] = s.rtcOk;
+  doc["i2cOk"] = s.i2cOk;
+  doc["sdOk"] = s.sdOk;
+  doc["logLines"] = s.logLines;
+  doc["alert"] = s.alertActive;
+  doc["thresholdC"] = s.thresholdC;
+  doc["alertEnabled"] = s.alertEnabled;
+  doc["pan"] = s.pan;
+  doc["tilt"] = s.tilt;
+  doc["telemetryMs"] = s.telemetryMs;
+  doc["logMs"] = s.logMs;
+  doc["alertUrl"] = s.alertUrl;
+  doc["heap"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  doc["rssi"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+  doc["drops"] = jobsDropped;
+
+  String out;
+  serializeJson(doc, out);
+  mqtt.publish(TOPIC_TELEMETRY, 0, false, out.c_str(), 0, false);
+}
+
+void buildAlertBody(char* out, size_t size, const Shared& s) {
+  JsonDocument doc;
+  doc["device"] = "echo";
+  doc["team"] = ECHO_TEAM;
+  doc["alert"] = true;
+  putFloat(doc, "temperature", s.tObj);
+  putFloat(doc, "ambient", s.tAmb);
+  doc["threshold"] = s.thresholdC;
+  if (s.rtcIso[0]) doc["rtc"] = s.rtcIso;
+  doc["uptimeMs"] = millis();
+  serializeJson(doc, out, size);
+}
+
+void raiseAlert(const Shared& s) {
+  JsonDocument doc;
+  doc["device"] = "echo";
+  putFloat(doc, "temperature", s.tObj);
+  putFloat(doc, "ambient", s.tAmb);
+  doc["threshold"] = s.thresholdC;
+  if (s.rtcIso[0]) doc["rtc"] = s.rtcIso;
+  doc["uptimeMs"] = millis();
+  String out;
+  serializeJson(doc, out);
+  mqtt.publish(TOPIC_ALERT, 1, false, out.c_str(), 0, false);
+
+  char body[JOB_TEXT_MAX];
+  buildAlertBody(body, sizeof(body), s);
+  enqueue(JobType::AlertPost, body);
 }
 
 void publishState() {
@@ -239,6 +594,8 @@ void publishState() {
   mqtt.publish(TOPIC_PROBE, 0, false, out.c_str(), 0, false);
   loopMaxGapProbeUs = 0;
 }
+
+// ---- network --------------------------------------------------------------
 
 void startWifi() {
   const uint32_t now = millis();
@@ -307,10 +664,28 @@ void attachMqtt() {
         const uint32_t parseUs = micros() - parseStart;
         if (error != DeserializationError::Ok) return;
         handleCommand(doc.as<JsonVariantConst>(), doc["probe"] | false, rxUs, parseUs);
+      })
+      .onTopic(TOPIC_CONFIG, 1, [](char*, char* payload, int, int, bool) {
+        JsonDocument doc;
+        if (deserializeJson(doc, payload) != DeserializationError::Ok) return;
+        applyConfig(doc.as<JsonVariantConst>());
       });
 
   mqtt.connect();
 }
+
+void serviceNetwork() {
+  if (!credentialsSet()) return;  // setup AP was raised once in setup()
+
+  startWifi();
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!networkUp) Serial.printf("[wifi] connected ip=%s\n", WiFi.localIP().toString().c_str());
+    networkUp = true;
+    attachMqtt();
+  }
+}
+
+// ---- periodic work --------------------------------------------------------
 
 void ramp() {
   const uint32_t now = millis();
@@ -342,15 +717,97 @@ void safetyStop() {
   portEXIT_CRITICAL(&sharedMux);
 }
 
-void serviceNetwork() {
-  if (!credentialsSet()) return;  // setup AP was raised once in setup()
+void serviceServos() {
+  int pan, tilt;
+  portENTER_CRITICAL(&sharedMux);
+  pan = shared.pan;
+  tilt = shared.tilt;
+  portEXIT_CRITICAL(&sharedMux);
 
-  startWifi();
-  if (WiFi.status() == WL_CONNECTED) {
-    if (!networkUp) Serial.printf("[wifi] connected ip=%s\n", WiFi.localIP().toString().c_str());
-    networkUp = true;
-    attachMqtt();
+  if (pan != servoPanApplied) {
+    writeServo(PIN_SERVO_PAN, pan);
+    servoPanApplied = pan;
   }
+  if (tilt != servoTiltApplied) {
+    writeServo(PIN_SERVO_TILT, tilt);
+    servoTiltApplied = tilt;
+  }
+}
+
+// The DS3231 write goes through loop() so all I2C traffic stays on one task.
+void serviceClock() {
+  uint32_t epoch;
+  portENTER_CRITICAL(&sharedMux);
+  epoch = shared.pendingEpoch;
+  shared.pendingEpoch = 0;
+  portEXIT_CRITICAL(&sharedMux);
+
+  if (!epoch) return;
+  if (!rtcReady) {
+    Serial.println("[rtc] not present, clock not set");
+    return;
+  }
+  rtc.adjust(DateTime(epoch));
+  Serial.printf("[rtc] set to %lu\n", static_cast<unsigned long>(epoch));
+}
+
+void serviceSensors() {
+  const Shared cfg = snapshot();
+  const uint32_t now = millis();
+  if (now - lastSampleMs < cfg.telemetryMs) return;
+  lastSampleMs = now;
+
+  float tObj = NAN;
+  float tAmb = NAN;
+  bool i2cOk = mlxReady;
+  if (mlxReady) {
+    tObj = mlx.readObjectTempC();
+    tAmb = mlx.readAmbientTempC();
+    if (isnan(tObj) || isnan(tAmb)) {
+      tObj = NAN;
+      tAmb = NAN;
+      i2cOk = false;
+    }
+  }
+
+  char rtcIso[24] = "";
+  bool rtcOk = false;
+  if (rtcReady) {
+    const DateTime dt = rtc.now();
+    if (dt.year() >= 2020) {
+      snprintf(rtcIso, sizeof(rtcIso), "%04d-%02d-%02dT%02d:%02d:%02d", dt.year(), dt.month(),
+               dt.day(), dt.hour(), dt.minute(), dt.second());
+      rtcOk = true;
+    }
+  }
+
+  const bool alert = !isnan(tObj) &&
+                     echo::crossedThreshold(tObj, cfg.thresholdC, THRESHOLD_HYSTERESIS_C, alertLatched);
+
+  portENTER_CRITICAL(&sharedMux);
+  shared.tObj = tObj;
+  shared.tAmb = tAmb;
+  memcpy(shared.rtcIso, rtcIso, sizeof(rtcIso));
+  shared.rtcOk = rtcOk;
+  shared.i2cOk = i2cOk;
+  shared.alertActive = alertLatched;
+  portEXIT_CRITICAL(&sharedMux);
+
+  if (alert && cfg.alertEnabled) {
+    Serial.printf("[alert] %.2f C >= %.2f C\n", tObj, cfg.thresholdC);
+    raiseAlert(snapshot());
+  }
+
+  if (sdReady && now - lastLogMs >= cfg.logMs) {
+    lastLogMs = now;
+    char line[JOB_TEXT_MAX];
+    snprintf(line, sizeof(line), "%lu,%s,%.2f,%.2f,%s,%d,%d,%d,%d",
+             static_cast<unsigned long>(now), rtcOk ? rtcIso : "", tObj, tAmb, cfg.move,
+             cfg.speed, cfg.pan, cfg.tilt, alertLatched ? 1 : 0);
+    enqueue(JobType::LogLine, line);
+  }
+
+  publishTelemetry();
 }
 
 }  // namespace
@@ -362,6 +819,33 @@ void setup() {
   ledcAttach(PIN_ENA, PWM_HZ, PWM_BITS);
   ledcAttach(PIN_ENB, PWM_HZ, PWM_BITS);
   driveMotors({0, 0});
+
+  // Servos share the LEDC peripheral with the motors but need their own 50 Hz timer.
+  ledcAttach(PIN_SERVO_PAN, SERVO_HZ, SERVO_BITS);
+  ledcAttach(PIN_SERVO_TILT, SERVO_HZ, SERVO_BITS);
+  writeServo(PIN_SERVO_PAN, shared.pan);
+  writeServo(PIN_SERVO_TILT, shared.tilt);
+  servoPanApplied = shared.pan;
+  servoTiltApplied = shared.tilt;
+
+  loadConfig();
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  mlxReady = mlx.begin();
+  rtcReady = rtc.begin();
+  if (rtcReady && rtc.lostPower()) Serial.println("[rtc] lost power, clock needs setting");
+  Serial.printf("[i2c] mlx90614=%d ds3231=%d\n", mlxReady ? 1 : 0, rtcReady ? 1 : 0);
+
+  SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
+  sdReady = SD.begin(PIN_SD_CS, SPI, 4000000);
+  Serial.printf("[sd] card=%d\n", sdReady ? 1 : 0);
+  portENTER_CRITICAL(&sharedMux);
+  shared.sdOk = sdReady;
+  portEXIT_CRITICAL(&sharedMux);
+
+  jobQueue = xQueueCreate(LOG_QUEUE_DEPTH, sizeof(Job));
+  // 12 kB: the mbedTLS handshake in postAlert needs real stack headroom.
+  xTaskCreatePinnedToCore(workerTask, "echo-worker", 12288, nullptr, 1, nullptr, 0);
 
   // WiFi mode is fixed at boot: switching STA<->AP at runtime blocks the loop task.
   if (credentialsSet()) {
@@ -393,8 +877,11 @@ void loop() {
 
   serviceNetwork();
   startServerOnce();
+  serviceClock();
   safetyStop();
   ramp();
+  serviceServos();
+  serviceSensors();
 
   const uint32_t now = millis();
   bool dirty;

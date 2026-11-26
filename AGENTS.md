@@ -10,11 +10,11 @@ ESP32 Arduino firmware (`src/main.cpp`) that serves a Vite + Tailwind frontend f
 
 All motion commands travel over the internet to the MQTT broker. The rover is controllable only while its MQTT session to EMQX (`mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`) is up.
 
-- MQTT is the control protocol: publish `echo/cmd`, subscribe `echo/state` and `echo/availability`.
+- MQTT is the control protocol: publish `echo/cmd`, subscribe `echo/state`, `echo/telemetry`, `echo/config` and `echo/availability`. Threshold alerts go out on `echo/alert`.
 - HTTP and WebSocket are not control channels. `POST /api/cmd` is a bring-up diagnostic and is slated for removal. Do not add a LAN-only control fallback.
 - A browser dashboard (embedded or Vercel-hosted) reaches the broker with MQTT over WSS on port `8084`. That is still MQTT; WSS only substitutes for raw TCP in the browser. Do not implement a custom WebSocket or HTTP command channel.
 - When the internet or the broker is down, the rover must stay stopped. The 1200 ms command timeout zeroes the motors; keep that behaviour.
-- **Current gap:** the embedded UI still calls `/api/cmd` over HTTP. Migrating it to MQTT over WSS `8084` is the next task. Evaluate control latency from the MQTT bench row, never from the HTTP row.
+- The embedded UI (`web/src/main.ts`) uses MQTT over WSS `8084`. Evaluate control latency from the MQTT bench row, never from the HTTP row.
 
 ## Commands
 
@@ -44,7 +44,11 @@ Use `pnpm` in `web/`. pnpm 12 reads its settings from `web/pnpm-workspace.yaml`;
 - `attachMqtt()` starts the client exactly once; the library auto-reconnects. Calling `connect()` repeatedly re-registers event handlers.
 - Shared state between the HTTP task, the MQTT task and `loop()` is guarded by `sharedMux` (`portENTER_CRITICAL`). Keep critical sections free of I/O and logging.
 - The generated header defines a weak `SVELTEESP32_onFileServed` in the same translation unit, so defining it again in `main.cpp` is a duplicate-symbol error.
-- Pin map is fixed: `IN1=27, IN2=26, IN3=25, IN4=33, ENA=14, ENB=12`.
+- Pin map is fixed. Motors: `IN1=27, IN2=26, IN3=25, IN4=33, ENA=14, ENB=12`. I2C: `SDA=21, SCL=22` (MLX90614 `0x5A`, DS3231 `0x68`, shared bus). microSD: `SCK=18, MISO=19, MOSI=23, CS=5`. Servos: pan `16`, tilt `17`.
+- Blocking I/O — SD appends and the TLS `PATCH` — runs in the `echo-worker` FreeRTOS task. `loop()` only enqueues onto the 8-slot queue; dropping a job when it is full is intended, and the drop count is published in `echo/telemetry`.
+- Servo PWM uses the core LEDC at 50 Hz / 16-bit on its own timer; the motors stay at 20 kHz. Confirm the two frequencies coexist on hardware before trusting the servo output.
+- Sensor and SD failures are non-fatal: set `i2cOk`/`sdOk` false and keep driving. Never block the loop waiting for a card or a sensor.
+- The threshold upload uses `WiFiClientSecure::setInsecure()` because the Firebase chain rotates. Do not copy that pattern for anything carrying credentials.
 - `src/echo_core.h` must stay free of Arduino headers so the native test can compile it.
 
 ## Credentials
@@ -58,8 +62,8 @@ This project directory is read-write. Paths outside it are read-only: inspect an
 ## Verifying changes
 
 1. `pio test -e native` for control-logic changes.
-2. `pio run` for firmware changes; expect flash ~1.14 MB / 36 % of 3 MB.
-3. On hardware, `curl /api/status` and check `loopHz` and `loopMaxGapMs` stay sane. Verify control through MQTT (`echo/cmd` → `echo/state`) and that a command still expires to `stop`. The HTTP `/api/cmd` row is a diagnostic only.
+2. `pio run` for firmware changes; expect flash ~1.38 MB / 44 % of 3 MB.
+3. On hardware, `curl /api/status` and check `loopHz` and `loopMaxGapMs` stay sane. Verify control through MQTT (`echo/cmd` → `echo/state`) and that a command still expires to `stop`. Check `echo/telemetry` for plausible temperatures, an RTC string, `sdOk`, and that `echo/probe` gaps do not grow while the SD worker is busy. The HTTP `/api/cmd` row is a diagnostic only.
 4. When benchmarking latency, use a **single-threaded** MQTT client (call `c.loop()` directly instead of `c.loop_start()`). A threaded paho client delays callbacks and inflates measured RTTs by ~90 ms p50 and ~1 s p95 on this stack — we confirmed it several times and then switched to the sync pattern (`/tmp/mqtt_sync.py` / `/tmp/device_probe.py` used in this session). Report only sync measurements.
 
 The device firmware includes an optional `echo/probe` diagnostics path (set `"probe":true` in the command). Each matching command causes the device to publish a small metrics message carrying microsecond timestamps for every phase of the command pipeline. Use it whenever you need to know whether a regression lives on the device (parse / apply / build / TLS) versus the network/WiFi leg. Remove the instrumentation from production builds with `#ifdef ECHO_PROBE` once you're satisfied.

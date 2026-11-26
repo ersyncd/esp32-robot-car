@@ -43,11 +43,44 @@ static void test_command_timeout() {
   assert(!commandExpired(100, 4294967000u, 1500));
 }
 
+static void test_servo_mapping() {
+  assert(clampAngle(-20) == 0);
+  assert(clampAngle(200) == 180);
+  assert(clampAngle(90) == 90);
+  assert(servoPulseUs(0) == 500);
+  assert(servoPulseUs(180) == 2500);
+  assert(servoPulseUs(90) == 1500);
+  // Out-of-range angles clamp before mapping.
+  assert(servoPulseUs(999) == 2500);
+  // 1500 us of a 20 ms period is 7.5 % of a 16-bit range.
+  assert(servoDuty(1500) == 4915);
+  assert(servoDuty(0) == 0);
+  assert(servoDuty(20000) == 65535);
+}
+
+static void test_threshold_alarm() {
+  bool latched = false;
+  // First sample below the threshold: silent.
+  assert(!crossedThreshold(20.0f, 50.0f, 2.0f, latched));
+  // Rising past it: fires once.
+  assert(crossedThreshold(55.0f, 50.0f, 2.0f, latched));
+  // Still hot on the next samples: silent.
+  assert(!crossedThreshold(60.0f, 50.0f, 2.0f, latched));
+  assert(!crossedThreshold(51.0f, 50.0f, 2.0f, latched));
+  // Inside the hysteresis band: still latched, no re-fire.
+  assert(!crossedThreshold(49.5f, 50.0f, 2.0f, latched));
+  // Dropped clear of the band: re-armed.
+  assert(!crossedThreshold(47.0f, 50.0f, 2.0f, latched));
+  assert(crossedThreshold(52.0f, 50.0f, 2.0f, latched));
+}
+
 int main() {
   test_mix_directions();
   test_speed_clamped();
   test_ramp_limits_step();
   test_command_timeout();
+  test_servo_mapping();
+  test_threshold_alarm();
   printf("echo_core: all assertions passed\n");
   return 0;
 }
