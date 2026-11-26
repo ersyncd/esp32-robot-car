@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.1.0 — 2026-11-22
+
+Initial single-binary rover firmware.
+
+### Added
+
+- Vite + Tailwind CSS 4 mobile-first control UI (hold-to-drive D-pad, speed slider, live telemetry, latency readout).
+- `tools/build_web.py`: PlatformIO pre-build script that runs `pnpm build` and `svelteesp32 -e psychic`, producing `include/svelteesp32.h` with gzip and ETag enabled. Skips when the header is newer than the frontend sources.
+- PsychicHttpServer 3.1.2 serving the embedded UI plus `GET /api/status` and `POST /api/cmd`.
+- PsychicMqttClient 0.2.4 over `mqtts://…:8883` to EMQX Serverless, with the supplied `emqxsl-ca.crt` embedded as `src/emqx_ca.h`. Topics `echo/cmd`, `echo/state` (retained), `echo/availability` (retained LWT).
+- L298N motor control on `IN1=27, IN2=26, IN3=25, IN4=33, ENA=14, ENB=12`, LEDC PWM at 20 kHz, 25 %/15 ms ramp.
+- Non-blocking `loop()`: `millis()`-gated ramping, WiFi retry, MQTT telemetry and a 1200 ms hold-to-drive safety stop.
+- Setup AP fallback (`echo-setup` / `echo-setup`) when `src/secrets.h` is absent, so the UI is reachable on real hardware without credentials.
+- `src/echo_core.h` pure control logic with host unit tests (`pio test -e native`).
+- `tools/bench.py` latency evaluation for HTTP and MQTT round trips.
+
+### Fixed during bring-up on hardware
+
+- `TG1WDT_SYS_RESET` boot loop caused by a year-long loop period: `loopHz` mixed a `millis()` timestamp with a `micros()` one. Now uses a smoothed `micros()` period.
+- Hang in the first loop iteration from calling `WiFi.mode()` at runtime; WiFi mode is now fixed in `setup()`.
+- Server never starting when WiFi was not yet connected: `PsychicHttpServer::begin()` refuses to run without a netif, so it is now started lazily from `loop()`.
+- Duplicate `SVELTEESP32_onFileServed` symbol: the generated header defines the weak hook inline, so the firmware no longer overrides it.
+- MQTT client re-registering its event handlers every loop iteration; it now starts once and relies on auto-reconnect.
+- `safetyStop()` republishing state on every pass after a timeout; it now acts only while a nonzero target remains.
+- Frontend build failing with `exit 127` under pnpm 12: the implicit install before `pnpm build` was rejected by the new supply-chain release-age gate and by `ERR_PNPM_IGNORED_BUILDS` for esbuild. pnpm 12 ignores `.npmrc`, so the settings now live in `web/pnpm-workspace.yaml` (`minimumReleaseAge: 0`, `allowBuilds: {esbuild: true}`).
+- Non-deterministic `.css` bundle size: Tailwind's scan scope is now pinned in `web/src/style.css` with `source(none)` and explicit `@source` lines.
+- LAN latency of about 1 s per request: WiFi modem sleep was on by default. `WiFi.setSleep(false)` in STA mode drops ping from 247 ms to 6.7 ms and `POST /api/cmd` p50 from 1035 ms to 38.7 ms.
+- MQTT state arriving about 435 ms after the command it answered: `PsychicMqttClient::publish()` defaults to `async=true`, which queues through the outbox. Passing `async=false` brings `echo/cmd` → `echo/state` p50 from 2824 ms to 72.3 ms.
+
+### Measured on hardware
+
+DOIT ESP32 DevKit V1, LAN (host and device on the same AP, RSSI about −73 dBm), n=20: `POST /api/cmd` p50 38.7 ms / p95 45.9 ms, server-side handling ~1.0–1.3 ms, MQTT broker-only RTT p50 18.8 ms, `echo/cmd` → `echo/state` p50 72.3 ms / p95 268.4 ms, device rx → state publish 4 ms, ~6 kHz loop rate with a 306 ms boot-only max gap, ~103 kB free heap, 1,137,407 B firmware (36.2 % of the 3 MB app partition). The embedded UI is 6,505 B gzipped. Before the two latency fixes the same setup measured 1035 ms HTTP p50 and 2824 ms MQTT p50.

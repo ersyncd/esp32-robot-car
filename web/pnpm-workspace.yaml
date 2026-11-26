@@ -1,0 +1,11 @@
+# pnpm 12 reads these settings from here; .npmrc is ignored. Keeping the store and
+# cache inside the project also keeps every write local to this directory.
+storeDir: .pnpm-store
+cacheDir: .pnpm-cache
+
+# The lockfile pins exact versions with integrity hashes, so the default release-age
+# gate adds nothing here while blocking freshly resolved versions. esbuild needs its
+# postinstall to unpack its platform binary.
+minimumReleaseAge: 0
+allowBuilds:
+  esbuild: true

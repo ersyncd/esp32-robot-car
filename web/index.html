@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" class="h-full">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b111a" />
+    <meta name="description" content="Echo rover controller" />
+    <title>Echo · Rover</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🤖</text></svg>" />
+  </head>
+  <body class="min-h-full bg-slate-950 text-slate-100 antialiased select-none">
+    <div class="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-4 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
+
+      <header class="flex items-center justify-between">
+        <div>
+          <h1 class="text-lg font-semibold tracking-tight">Echo Rover</h1>
+          <p id="host" class="text-xs text-slate-500">connecting…</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="mqtt-dot" class="size-2 rounded-full bg-slate-600"></span>
+          <span id="mqtt-label" class="text-xs text-slate-400">MQTT</span>
+        </div>
+      </header>
+
+      <section class="grid grid-cols-3 gap-2 text-center">
+        <div class="rounded-xl bg-slate-900 p-3 ring-1 ring-white/5">
+          <div id="lat" class="text-xl font-semibold tabular-nums">–</div>
+          <div class="text-[11px] uppercase tracking-wide text-slate-500">latency ms</div>
+        </div>
+        <div class="rounded-xl bg-slate-900 p-3 ring-1 ring-white/5">
+          <div id="loop" class="text-xl font-semibold tabular-nums">–</div>
+          <div class="text-[11px] uppercase tracking-wide text-slate-500">loop ms</div>
+        </div>
+        <div class="rounded-xl bg-slate-900 p-3 ring-1 ring-white/5">
+          <div id="heap" class="text-xl font-semibold tabular-nums">–</div>
+          <div class="text-[11px] uppercase tracking-wide text-slate-500">heap kB</div>
+        </div>
+      </section>
+
+      <section class="flex-1 rounded-2xl bg-slate-900 p-4 ring-1 ring-white/5">
+        <div class="mb-3 flex items-baseline justify-between">
+          <h2 class="text-sm font-medium text-slate-300">Drive</h2>
+          <span id="speed-label" class="text-sm tabular-nums text-slate-400">60%</span>
+        </div>
+
+        <div class="mx-auto grid w-full max-w-[16rem] grid-cols-3 grid-rows-3 gap-2">
+          <div></div>
+          <button data-move="fwd" class="dpad">▲</button>
+          <div></div>
+          <button data-move="left" class="dpad">◀</button>
+          <button id="stop" class="dpad bg-red-500/15 text-red-300 ring-red-500/30">■</button>
+          <button data-move="right" class="dpad">▶</button>
+          <div></div>
+          <button data-move="back" class="dpad">▼</button>
+          <div></div>
+        </div>
+
+        <label class="mt-5 block text-xs uppercase tracking-wide text-slate-500" for="speed">Speed</label>
+        <input id="speed" type="range" min="20" max="100" step="5" value="60"
+          class="mt-2 w-full accent-emerald-400" />
+
+        <div class="mt-4 grid grid-cols-2 gap-2 text-xs">
+          <div class="rounded-lg bg-slate-950/60 p-2.5">
+            <div class="text-slate-500">Left motor</div>
+            <div id="motor-l" class="font-mono text-base">0</div>
+          </div>
+          <div class="rounded-lg bg-slate-950/60 p-2.5">
+            <div class="text-slate-500">Right motor</div>
+            <div id="motor-r" class="font-mono text-base">0</div>
+          </div>
+        </div>
+      </section>
+
+      <footer class="flex items-center justify-between text-[11px] text-slate-500">
+        <span id="uptime">uptime –</span>
+        <span id="cmd-count">cmds –</span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
