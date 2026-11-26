@@ -22,6 +22,34 @@ inline Motors mixMove(const char* move, int speed) {
   return {0, 0};
 }
 
+inline int clampSigned100(int value) {
+  return value < -100 ? -100 : (value > 100 ? 100 : value);
+}
+
+// Skid-steer drive from a joystick. throttle/steer are -100..100 (steer > 0 is right).
+// innerPct is the inner wheel's speed as a percentage of the outer wheel's: 0 stops
+// it (pivot), 100 keeps both equal (gentle arc), above 100 lets it outrun the outer.
+inline Motors mixDrive(int throttle, int steer, int innerPct) {
+  const int t = clampSigned100(throttle);
+  const int s = clampSigned100(steer);
+  const int gain = innerPct < 0 ? 0 : (innerPct > 200 ? 200 : innerPct);
+  const int magnitude = s < 0 ? -s : s;
+
+  if (t == 0) {
+    // Steering alone pivots: the outer side turns, the inner side follows the gain.
+    if (magnitude == 0) return {0, 0};
+    const int inner = (magnitude * gain) / 100;
+    return s > 0 ? Motors{magnitude, -inner} : Motors{-inner, magnitude};
+  }
+
+  // Blend from equal speeds at centre stick to the configured gain at full lock.
+  const int effective = 100 + ((gain - 100) * magnitude) / 100;
+  const int inner = (t * effective) / 100;
+  if (s > 0) return {t, inner};  // right turn: the left wheel is the outer one
+  if (s < 0) return {inner, t};
+  return {t, t};
+}
+
 // Ramps one motor toward its target by at most maxStep, so PWM never jumps full scale.
 inline int stepToward(int current, int target, int maxStep) {
   if (target > current + maxStep) return current + maxStep;

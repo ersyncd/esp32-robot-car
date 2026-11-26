@@ -1,40 +1,193 @@
-/* Pin the scan scope: automatic detection would also read generated files. */
+/* DoodlePad: crayon-textured sketchbook UI. Tokens mirror DESIGN.md. */
+@import url('https://fonts.googleapis.com/css2?family=Patrick+Hand&family=Nunito:wght@400;600;700&family=Fira+Code:wght@400;600&display=swap');
 @import "tailwindcss" source(none);
 @source "./";
 @source "../index.html";
 
-@layer components {
-  .dpad {
-    @apply flex aspect-square items-center justify-center rounded-2xl bg-slate-800 text-2xl text-slate-200
-      ring-1 ring-white/10 transition active:scale-95 active:bg-emerald-500/20 active:text-emerald-300
-      touch-manipulation;
-  }
+@theme {
+  --font-hand: 'Patrick Hand', 'Comic Sans MS', cursive;
+  --font-body: 'Nunito', system-ui, sans-serif;
+  --font-mono: 'Fira Code', ui-monospace, monospace;
+
+  --color-ivory: #FFFFF0;
+  --color-crayon: #60A5FA;
+  --color-grass: #4ADE80;
+  --color-sun: #FBBF24;
+  --color-blush: #F87171;
 }
 
 html {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Fullscreen console, YouTube style. The two-column body only makes sense in
-   landscape, which is why main.ts asks for an orientation lock on entry. */
-.console:fullscreen {
+@layer components {
+  .card {
+    @apply rounded-3xl border-2 border-dashed border-slate-200 bg-white p-5 shadow-sm;
+  }
+
+  .tab-btn {
+    @apply flex-1 rounded-2xl border-2 border-dashed border-slate-200 bg-white px-4 py-2 font-hand text-2xl text-slate-500 transition;
+  }
+
+  .tab-btn:hover {
+    @apply border-crayon text-slate-700;
+  }
+
+  .tab-btn[aria-selected='true'] {
+    @apply border-solid border-crayon bg-crayon/10 text-[#2563EB];
+  }
+
+  .pill {
+    @apply rounded-full border border-crayon/40 bg-crayon/15 px-3 py-1 font-mono text-sm font-semibold text-[#2563EB];
+  }
+
+  .btn-primary {
+    @apply rounded-2xl bg-crayon px-6 py-3 text-lg font-semibold text-white shadow-sm transition hover:bg-[#3B82F6] active:scale-95;
+  }
+
+  .btn-ghost {
+    @apply rounded-2xl border-2 border-dashed border-crayon bg-transparent px-5 py-2.5 text-base font-semibold text-crayon transition hover:bg-crayon/10 active:scale-95;
+  }
+
+  .field {
+    @apply rounded-2xl border-2 border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none transition focus:border-crayon focus:ring-4 focus:ring-crayon/25;
+  }
+
+  .readout {
+    @apply flex flex-col gap-0.5 rounded-2xl border-2 border-dashed border-slate-100 bg-ivory px-3 py-2 text-center;
+  }
+
+  .stat-label {
+    @apply text-sm text-slate-500;
+  }
+
+  .stat-value {
+    @apply font-mono text-2xl font-semibold text-slate-800;
+  }
+
+  .stop-btn {
+    @apply flex size-24 shrink-0 items-center justify-center rounded-full bg-blush font-hand text-2xl text-white shadow-md transition active:scale-95;
+    box-shadow: 0 6px 16px rgb(248 113 113 / 35%);
+  }
+}
+
+/* Joystick. A rounded pad with a lavalier knob; pointer capture keeps the drag
+   alive when the thumb leaves the pad. */
+.stick {
+  position: relative;
+  width: min(78vw, 18rem);
+  aspect-ratio: 1;
+  border-radius: 2.5rem;
+  border: 2px dashed #e5e7eb;
+  background:
+    radial-gradient(circle at 50% 50%, #fff 0 58%, #fffdf0 59% 100%);
+  box-shadow: inset 0 2px 10px rgb(15 23 42 / 6%), 0 3px 8px rgb(15 23 42 / 6%);
+  touch-action: none;
+  overflow: hidden;
+}
+
+.stick::before,
+.stick::after {
+  content: '';
+  position: absolute;
+  background: #eef2f7;
+}
+
+.stick::before {
+  left: 50%;
+  top: 12%;
+  bottom: 12%;
+  width: 2px;
+  transform: translateX(-1px);
+}
+
+.stick::after {
+  top: 50%;
+  left: 12%;
+  right: 12%;
+  height: 2px;
+  transform: translateY(-1px);
+}
+
+.knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 32%;
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  background: #60a5fa;
+  border: 4px solid #fff;
+  box-shadow: 0 0 0 3px rgb(96 165 250 / 30%), 0 10px 20px rgb(96 165 250 / 35%);
+  transform: translate(-50%, -50%);
+  transition: transform 70ms linear;
+  pointer-events: none;
+}
+
+.knob.active {
+  transition: none;
+  background: #3b82f6;
+}
+
+.hint {
+  position: absolute;
+  font-family: var(--font-hand);
+  font-size: 1rem;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.hint-top {
+  top: 0.4rem;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.hint-bottom {
+  bottom: 0.4rem;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.hint-left {
+  left: 0.5rem;
+  top: 50%;
+  transform: translateY(-50%) rotate(-90deg);
+  transform-origin: center;
+}
+
+.hint-right {
+  right: 0.5rem;
+  top: 50%;
+  transform: translateY(-50%) rotate(90deg);
+  transform-origin: center;
+}
+
+/* Fullscreen keeps the mobile column but drops the width cap. */
+#app:fullscreen {
   box-sizing: border-box;
+  max-width: none;
   width: 100%;
   height: 100%;
-  max-width: none;
-  border-radius: 0;
+  overflow-y: auto;
+  background: #fffff0;
   padding: 1.25rem;
-  background: #020617;
 }
 
-.console:fullscreen .console-body {
-  flex: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 1.5rem;
-  align-content: center;
-}
+@media (orientation: landscape) {
+  #app:fullscreen main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-content: start;
+    gap: 1rem;
+  }
 
-.console:fullscreen .dpad {
-  font-size: 1.75rem;
+  /* Let the drive cards flow into the two columns instead of stacking. */
+  #app:fullscreen #view-drive {
+    display: contents;
+  }
+
+  #app:fullscreen #view-drive .card:first-child {
+    grid-column: 1 / -1;
+  }
 }

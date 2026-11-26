@@ -3,160 +3,199 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0b111a" />
+    <meta name="theme-color" content="#FFFFF0" />
     <meta name="description" content="Echo rover controller" />
     <title>Echo · Rover</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🤖</text></svg>" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🚙</text></svg>" />
   </head>
-  <body class="min-h-full bg-slate-950 text-slate-100 antialiased select-none">
-    <div class="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-4 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
+  <body class="min-h-full bg-ivory font-body text-slate-800 antialiased select-none">
+    <div id="app" class="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-4 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
 
-      <header class="flex items-center justify-between">
-        <div>
-          <h1 class="text-lg font-semibold tracking-tight">Echo Rover</h1>
-          <p id="host" class="text-xs text-slate-500">connecting...</p>
+      <header class="flex items-start justify-between gap-3 pt-2">
+        <div class="min-w-0">
+          <h1 class="font-hand text-4xl leading-none text-slate-900">Echo Rover</h1>
+          <p id="host" class="mt-1 truncate text-sm text-slate-500">connecting…</p>
         </div>
-        <div class="flex items-center gap-2">
-          <span id="mqtt-dot" class="size-2 rounded-full bg-slate-600"></span>
-          <span id="mqtt-label" class="text-xs text-slate-400">MQTT</span>
+        <div class="flex shrink-0 items-center gap-2 rounded-full border-2 border-dashed border-slate-200 bg-white px-3 py-1.5 shadow-sm">
+          <span id="mqtt-dot" class="size-2.5 rounded-full bg-slate-300"></span>
+          <span id="mqtt-label" class="text-sm font-semibold text-slate-500">MQTT</span>
         </div>
       </header>
 
-      <div id="alert-banner" class="hidden items-center justify-between rounded-xl bg-red-500/15 px-3 py-2 ring-1 ring-red-500/30">
-        <span class="text-sm font-medium text-red-300">Threshold alert</span>
-        <span id="alert-text" class="text-sm tabular-nums text-red-200"></span>
+      <nav class="flex gap-2" aria-label="Views">
+        <button id="tab-drive" data-view="drive" class="tab-btn" aria-selected="true">Drive</button>
+        <button id="tab-settings" data-view="settings" class="tab-btn" aria-selected="false">Settings</button>
+      </nav>
+
+      <div id="alert-banner" class="hidden items-center justify-between gap-2 rounded-3xl border-2 border-blush bg-[#FFF5F5] px-4 py-3">
+        <span class="font-hand text-xl text-[#B91C1C]">Too hot!</span>
+        <span id="alert-text" class="text-sm font-semibold text-[#B91C1C]"></span>
       </div>
 
-      <section class="grid grid-cols-3 gap-2 text-center">
-        <div class="rounded-xl bg-slate-900 p-3 ring-1 ring-white/5">
-          <div id="lat" class="text-xl font-semibold tabular-nums">–</div>
-          <div class="text-[11px] uppercase tracking-wide text-slate-500">latency ms</div>
-        </div>
-        <div class="rounded-xl bg-slate-900 p-3 ring-1 ring-white/5">
-          <div id="loop" class="text-xl font-semibold tabular-nums">–</div>
-          <div class="text-[11px] uppercase tracking-wide text-slate-500">loop ms</div>
-        </div>
-        <div class="rounded-xl bg-slate-900 p-3 ring-1 ring-white/5">
-          <div id="heap" class="text-xl font-semibold tabular-nums">–</div>
-          <div class="text-[11px] uppercase tracking-wide text-slate-500">heap kB</div>
-        </div>
-      </section>
-
-      <section id="console" class="console flex flex-col gap-3 rounded-2xl bg-slate-900 p-4 ring-1 ring-white/5">
-        <div class="flex items-center justify-between">
-          <h2 class="text-sm font-medium text-slate-300">Drive</h2>
-          <div class="flex items-center gap-3">
-            <span id="speed-label" class="text-sm tabular-nums text-slate-400">60%</span>
-            <button id="fs" type="button" aria-label="Toggle fullscreen"
-              class="flex size-8 items-center justify-center rounded-lg bg-slate-800 text-slate-300 ring-1 ring-white/10 transition active:scale-95">⛶</button>
-          </div>
-        </div>
-
-        <div class="console-body flex flex-col gap-4">
-          <div class="flex flex-col gap-3">
-            <div class="mx-auto grid w-full max-w-[16rem] grid-cols-3 grid-rows-3 gap-2">
-              <div></div>
-              <button data-move="fwd" class="dpad">▲</button>
-              <div></div>
-              <button data-move="left" class="dpad">◀</button>
-              <button id="stop" class="dpad bg-red-500/15 text-red-300 ring-red-500/30">■</button>
-              <button data-move="right" class="dpad">▶</button>
-              <div></div>
-              <button data-move="back" class="dpad">▼</button>
-              <div></div>
+      <main class="flex-1">
+        <section id="view-drive" class="flex flex-col gap-4">
+          <div class="card">
+            <div class="flex items-center justify-between">
+              <h2 class="font-hand text-3xl text-slate-900">Steering</h2>
+              <button id="fs" type="button" aria-label="Toggle fullscreen" class="btn-ghost px-3 py-1.5">⛶</button>
             </div>
 
-            <label class="block text-xs uppercase tracking-wide text-slate-500" for="speed">Speed</label>
-            <input id="speed" type="range" min="20" max="100" step="5" value="60" class="w-full accent-emerald-400" />
-          </div>
-
-          <div class="flex flex-col gap-3">
-            <div class="grid grid-cols-2 gap-2 text-xs">
-              <div class="rounded-lg bg-slate-950/60 p-2.5">
-                <div class="text-slate-500">Left motor</div>
-                <div id="motor-l" class="font-mono text-base">0</div>
-              </div>
-              <div class="rounded-lg bg-slate-950/60 p-2.5">
-                <div class="text-slate-500">Right motor</div>
-                <div id="motor-r" class="font-mono text-base">0</div>
+            <div class="mt-2 flex justify-center">
+              <div id="stick" class="stick" role="application" aria-label="Drive stick">
+                <span class="hint hint-top">forward</span>
+                <span class="hint hint-bottom">back</span>
+                <span class="hint hint-left">left</span>
+                <span class="hint hint-right">right</span>
+                <div id="knob" class="knob"></div>
               </div>
             </div>
 
-            <div class="rounded-lg bg-slate-950/60 p-3">
-              <div class="flex items-center justify-between text-xs">
-                <span class="text-slate-500">Pan</span>
-                <span id="pan-label" class="tabular-nums text-slate-300">90°</span>
+            <div class="mt-4 grid grid-cols-2 gap-3">
+              <div class="readout">
+                <span class="stat-label">Throttle</span>
+                <span id="thr" class="stat-value">0</span>
               </div>
-              <input id="pan" type="range" min="0" max="180" step="1" value="90" class="mt-1 w-full accent-sky-400" />
-              <div class="mt-3 flex items-center justify-between text-xs">
-                <span class="text-slate-500">Tilt</span>
-                <span id="tilt-label" class="tabular-nums text-slate-300">90°</span>
+              <div class="readout">
+                <span class="stat-label">Steering</span>
+                <span id="steer" class="stat-value">0</span>
               </div>
-              <input id="tilt" type="range" min="0" max="180" step="1" value="90" class="mt-1 w-full accent-sky-400" />
             </div>
           </div>
-        </div>
-      </section>
 
-      <section class="rounded-2xl bg-slate-900 p-4 ring-1 ring-white/5">
-        <h2 class="mb-3 text-sm font-medium text-slate-300">Sensors</h2>
-        <div class="grid grid-cols-2 gap-2 text-xs">
-          <div class="rounded-lg bg-slate-950/60 p-2.5">
-            <div class="text-slate-500">Object</div>
-            <div id="t-obj" class="font-mono text-base">–</div>
+          <div class="card">
+            <div class="flex items-center justify-between">
+              <label for="speed" class="font-hand text-2xl text-slate-900">Max speed</label>
+              <span id="speed-label" class="pill">60%</span>
+            </div>
+            <input id="speed" type="range" min="20" max="100" step="5" value="60" class="mt-3 w-full accent-crayon" />
+            <div class="mt-4 flex items-center gap-4">
+              <button id="stop" type="button" class="stop-btn">STOP</button>
+              <p class="text-sm text-slate-500">
+                Pan <span id="pan-mini" class="font-mono text-slate-700">90°</span><br />
+                Tilt <span id="tilt-mini" class="font-mono text-slate-700">90°</span>
+              </p>
+            </div>
           </div>
-          <div class="rounded-lg bg-slate-950/60 p-2.5">
-            <div class="text-slate-500">Ambient</div>
-            <div id="t-amb" class="font-mono text-base">–</div>
-          </div>
-          <div class="rounded-lg bg-slate-950/60 p-2.5">
-            <div class="text-slate-500">RTC clock</div>
-            <div id="clock" class="font-mono text-sm">–</div>
-          </div>
-          <div class="rounded-lg bg-slate-950/60 p-2.5">
-            <div class="text-slate-500">SD log</div>
-            <div id="sd-state" class="font-mono text-sm">–</div>
-          </div>
-        </div>
-      </section>
 
-      <details class="rounded-2xl bg-slate-900 p-4 ring-1 ring-white/5">
-        <summary class="cursor-pointer text-sm font-medium text-slate-300">Alert &amp; logging</summary>
-        <div class="mt-3 flex flex-col gap-3 text-xs">
-          <label class="flex items-center justify-between gap-2">
-            <span class="text-slate-500">Threshold °C</span>
-            <input id="cfg-threshold" type="number" min="0" max="200" step="0.5" value="50"
-              class="w-24 rounded-lg bg-slate-950 px-2 py-1 text-right font-mono ring-1 ring-white/10" />
-          </label>
-          <label class="flex items-center justify-between gap-2">
-            <span class="text-slate-500">Telemetry ms</span>
-            <input id="cfg-telemetry" type="number" min="250" step="250" value="2000"
-              class="w-24 rounded-lg bg-slate-950 px-2 py-1 text-right font-mono ring-1 ring-white/10" />
-          </label>
-          <label class="flex items-center justify-between gap-2">
-            <span class="text-slate-500">Log ms</span>
-            <input id="cfg-log" type="number" min="250" step="250" value="1000"
-              class="w-24 rounded-lg bg-slate-950 px-2 py-1 text-right font-mono ring-1 ring-white/10" />
-          </label>
-          <label class="flex items-center justify-between gap-2">
-            <span class="text-slate-500">Auto-upload alerts</span>
-            <input id="cfg-alert" type="checkbox" checked class="size-4 accent-emerald-400" />
-          </label>
-          <label class="flex flex-col gap-1">
-            <span class="text-slate-500">Alert endpoint</span>
-            <input id="cfg-url" type="url" spellcheck="false"
-              class="rounded-lg bg-slate-950 px-2 py-1 font-mono text-[11px] ring-1 ring-white/10" />
-          </label>
-          <div class="flex gap-2 pt-1">
-            <button id="cfg-apply"
-              class="flex-1 rounded-lg bg-emerald-500/20 px-3 py-2 font-medium text-emerald-300 ring-1 ring-emerald-500/30 transition active:scale-95">Apply</button>
-            <button id="cfg-clock"
-              class="flex-1 rounded-lg bg-slate-800 px-3 py-2 font-medium text-slate-300 ring-1 ring-white/10 transition active:scale-95">Sync clock</button>
+          <div class="card">
+            <h2 class="font-hand text-2xl text-slate-900">Right now</h2>
+            <div class="mt-3 grid grid-cols-3 gap-2 text-center">
+              <div>
+                <div id="motor-l" class="font-mono text-2xl font-semibold text-slate-800">0</div>
+                <div class="stat-label">left</div>
+              </div>
+              <div>
+                <div id="motor-r" class="font-mono text-2xl font-semibold text-slate-800">0</div>
+                <div class="stat-label">right</div>
+              </div>
+              <div>
+                <div id="lat" class="font-mono text-2xl font-semibold text-slate-800">–</div>
+                <div class="stat-label">latency ms</div>
+              </div>
+            </div>
           </div>
-        </div>
-      </details>
+        </section>
 
-      <footer class="flex items-center justify-between text-[11px] text-slate-500">
+        <section id="view-settings" class="hidden flex-col gap-4">
+          <div class="card">
+            <h2 class="font-hand text-2xl text-slate-900">Turning</h2>
+            <div class="mt-2 flex items-center justify-between">
+              <label for="cfg-turn" class="text-base font-semibold text-slate-600">Inner wheel speed</label>
+              <span id="cfg-turn-label" class="pill">60%</span>
+            </div>
+            <input id="cfg-turn" type="range" min="0" max="150" step="5" value="60" class="mt-2 w-full accent-crayon" />
+            <p class="mt-1 text-sm text-slate-500">
+              The outer wheel always keeps the throttle speed. 0% stops the inner wheel (pivot),
+              100% matches the outer, above 100% lets it outrun.
+            </p>
+          </div>
+
+          <div class="card">
+            <h2 class="font-hand text-2xl text-slate-900">Camera</h2>
+            <div class="mt-2 flex items-center justify-between">
+              <span class="text-base font-semibold text-slate-600">Pan</span>
+              <span id="pan-label" class="pill">90°</span>
+            </div>
+            <input id="pan" type="range" min="0" max="180" step="1" value="90" class="mt-2 w-full accent-crayon" />
+            <div class="mt-3 flex items-center justify-between">
+              <span class="text-base font-semibold text-slate-600">Tilt</span>
+              <span id="tilt-label" class="pill">90°</span>
+            </div>
+            <input id="tilt" type="range" min="0" max="180" step="1" value="90" class="mt-2 w-full accent-crayon" />
+          </div>
+
+          <div class="card">
+            <h2 class="font-hand text-2xl text-slate-900">Alerts &amp; logging</h2>
+            <label class="mt-2 flex items-center justify-between gap-2">
+              <span class="text-base font-semibold text-slate-600">Threshold °C</span>
+              <input id="cfg-threshold" type="number" min="0" max="200" step="0.5" value="50" class="field w-24 text-right" />
+            </label>
+            <label class="mt-3 flex items-center justify-between gap-2">
+              <span class="text-base font-semibold text-slate-600">Telemetry ms</span>
+              <input id="cfg-telemetry" type="number" min="250" step="250" value="2000" class="field w-24 text-right" />
+            </label>
+            <label class="mt-3 flex items-center justify-between gap-2">
+              <span class="text-base font-semibold text-slate-600">Log ms</span>
+              <input id="cfg-log" type="number" min="250" step="250" value="1000" class="field w-24 text-right" />
+            </label>
+            <label class="mt-3 flex items-center justify-between gap-2">
+              <span class="text-base font-semibold text-slate-600">Auto-upload alerts</span>
+              <input id="cfg-alert" type="checkbox" class="size-6 accent-grass" />
+            </label>
+            <label class="mt-3 flex flex-col gap-1">
+              <span class="text-base font-semibold text-slate-600">Alert endpoint</span>
+              <input id="cfg-url" type="url" spellcheck="false" class="field font-mono text-sm" />
+            </label>
+
+            <div class="mt-4 flex gap-2">
+              <button id="cfg-apply" type="button" class="btn-primary flex-1">Save</button>
+              <button id="cfg-clock" type="button" class="btn-ghost flex-1">Sync clock</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 class="font-hand text-2xl text-slate-900">Sensors</h2>
+            <div class="mt-3 grid grid-cols-2 gap-2">
+              <div class="readout">
+                <span class="stat-label">Object</span>
+                <span id="t-obj" class="stat-value">–</span>
+              </div>
+              <div class="readout">
+                <span class="stat-label">Ambient</span>
+                <span id="t-amb" class="stat-value">–</span>
+              </div>
+              <div class="readout col-span-2">
+                <span class="stat-label">RTC clock</span>
+                <span id="clock" class="font-mono text-base font-semibold text-slate-700">–</span>
+              </div>
+              <div class="readout col-span-2">
+                <span class="stat-label">SD log</span>
+                <span id="sd-state" class="font-mono text-base font-semibold text-slate-700">–</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 class="font-hand text-2xl text-slate-900">System</h2>
+            <div class="mt-3 grid grid-cols-3 gap-2 text-center">
+              <div>
+                <div id="loop" class="font-mono text-xl font-semibold text-slate-800">–</div>
+                <div class="stat-label">loop ms</div>
+              </div>
+              <div>
+                <div id="heap" class="font-mono text-xl font-semibold text-slate-800">–</div>
+                <div class="stat-label">heap kB</div>
+              </div>
+              <div>
+                <div id="rssi" class="font-mono text-xl font-semibold text-slate-800">–</div>
+                <div class="stat-label">dBm</div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="flex items-center justify-between text-sm text-slate-400">
         <span id="uptime">uptime –</span>
         <span id="drops">drops –</span>
         <span id="cmd-count">cmds –</span>

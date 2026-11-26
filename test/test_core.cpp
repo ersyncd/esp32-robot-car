@@ -28,6 +28,37 @@ static void test_speed_clamped() {
   assert(clampPercent(150) == 100 && clampPercent(-1) == 0 && clampPercent(45) == 45);
 }
 
+static void test_mix_drive() {
+  // Centre stick: straight at the throttle.
+  const Motors straight = mixDrive(70, 0, 30);
+  assert(straight.left == 70 && straight.right == 70);
+  // Full lock right with the inner wheel stopped: pivot around the right side.
+  const Motors pivotRight = mixDrive(70, 100, 0);
+  assert(pivotRight.left == 70 && pivotRight.right == 0);
+  // Half gain: inner wheel at half the outer speed.
+  const Motors half = mixDrive(70, 100, 50);
+  assert(half.left == 70 && half.right == 35);
+  const Motors halfLeft = mixDrive(70, -100, 50);
+  assert(halfLeft.left == 35 && halfLeft.right == 70);
+  // Gain above 100 lets the inner wheel outrun the outer.
+  const Motors wide = mixDrive(70, 100, 200);
+  assert(wide.left == 70 && wide.right == 140);
+  // Partial steer blends toward equal speeds.
+  const Motors quarter = mixDrive(80, 50, 0);
+  assert(quarter.left == 80 && quarter.right == 40);
+  // Steering with no throttle spins in place; gain 0 stops the inner side.
+  const Motors spin = mixDrive(0, 100, 100);
+  assert(spin.left == 100 && spin.right == -100);
+  const Motors spinHalf = mixDrive(0, -80, 50);
+  assert(spinHalf.left == -40 && spinHalf.right == 80);
+  // Reverse keeps the curve direction.
+  const Motors rev = mixDrive(-60, 100, 50);
+  assert(rev.left == -60 && rev.right == -30);
+  // Out-of-range inputs clamp.
+  const Motors clamped = mixDrive(250, 0, -20);
+  assert(clamped.left == 100 && clamped.right == 100);
+}
+
 static void test_ramp_limits_step() {
   assert(stepToward(0, 100, 15) == 15);
   assert(stepToward(15, 100, 15) == 30);
@@ -76,6 +107,7 @@ static void test_threshold_alarm() {
 
 int main() {
   test_mix_directions();
+  test_mix_drive();
   test_speed_clamped();
   test_ramp_limits_step();
   test_command_timeout();

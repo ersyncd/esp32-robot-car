@@ -84,6 +84,7 @@ constexpr float THRESHOLD_C_DEFAULT = 50.0f;
 constexpr float THRESHOLD_HYSTERESIS_C = 2.0f;
 constexpr uint32_t TELEMETRY_MS_DEFAULT = 2000;
 constexpr uint32_t LOG_MS_DEFAULT = 1000;
+constexpr int TURN_PCT_DEFAULT = 60;  // inner wheel speed, percent of the outer one
 
 constexpr size_t JOB_TEXT_MAX = 224;
 constexpr size_t LOG_QUEUE_DEPTH = 8;
@@ -118,6 +119,8 @@ struct Shared {
   echo::Motors actual;
   char move[8] = "stop";
   int speed = 60;
+  int throttle = 0;  // -100..100, last analog drive input
+  int steer = 0;     // -100..100, positive is right
   int pan = 90;
   int tilt = 90;
   uint32_t lastCommand = 0;
@@ -134,6 +137,7 @@ struct Shared {
   float thresholdC = THRESHOLD_C_DEFAULT;
   uint32_t telemetryMs = TELEMETRY_MS_DEFAULT;
   uint32_t logMs = LOG_MS_DEFAULT;
+  int turnPct = TURN_PCT_DEFAULT;
   bool alertEnabled = true;
   char alertUrl[ALERT_URL_MAX] = ECHO_ALERT_URL;
 
@@ -205,24 +209,30 @@ void writeMotor(uint8_t in1, uint8_t in2, uint8_t en, int percent) {
 
 void driveMotors(const echo::Motors& motors) {
   writeMotor(PIN_IN1, PIN_IN2, PIN_ENA, motors.left);
-  writeMotor(PIN_IN3, PIN_IN4, PIN_ENB, motors.right);
+  // The right gearbox is mounted mirrored, so IN3/IN4 are driven in reverse
+  // order. Without this swap fwd makes the rover spin right and right makes it
+  // drive forward.
+  writeMotor(PIN_IN4, PIN_IN3, PIN_ENB, motors.right);
 }
 
 void writeServo(uint8_t pin, int angle) {
   ledcWrite(pin, echo::servoDuty(echo::servoPulseUs(angle), SERVO_MAX_DUTY));
 }
 
-void applyCommand(const char* move, int speed, bool probe = false, uint64_t rxUs = 0,
-                  uint32_t parseUs = 0) {
+// One commit path for both the legacy `move` commands and the analog drive.
+void commitMotion(const echo::Motors& target, const char* name, int throttle, int steer,
+                  bool probe, uint64_t rxUs, uint32_t parseUs) {
   const uint32_t applyStart = micros();
-  const echo::Motors target = echo::mixMove(move, speed);
-  char name[sizeof(shared.move)];
-  snprintf(name, sizeof(name), "%s", move ? move : "stop");
+  char moveName[sizeof(shared.move)];
+  snprintf(moveName, sizeof(moveName), "%s", name ? name : "stop");
+  const int peak = abs(throttle) > abs(steer) ? abs(throttle) : abs(steer);
 
   portENTER_CRITICAL(&sharedMux);
   shared.target = target;
-  shared.speed = echo::clampPercent(speed);
-  memcpy(shared.move, name, sizeof(name));
+  shared.throttle = throttle;
+  shared.steer = steer;
+  shared.speed = echo::clampPercent(peak);
+  memcpy(shared.move, moveName, sizeof(moveName));
   shared.lastCommand = millis();
   shared.cmdCount++;
   if (probe) {
@@ -234,6 +244,41 @@ void applyCommand(const char* move, int speed, bool probe = false, uint64_t rxUs
   }
   shared.dirty = true;
   portEXIT_CRITICAL(&sharedMux);
+}
+
+void applyCommand(const char* move, int speed, bool probe = false, uint64_t rxUs = 0,
+                  uint32_t parseUs = 0) {
+  const int s = echo::clampPercent(speed);
+  int throttle = 0;
+  int steer = 0;
+  if (move) {
+    if (strcmp(move, "fwd") == 0) throttle = s;
+    else if (strcmp(move, "back") == 0) throttle = -s;
+    else if (strcmp(move, "left") == 0) steer = -s;
+    else if (strcmp(move, "right") == 0) steer = s;
+  }
+  commitMotion(echo::mixMove(move, speed), move, throttle, steer, probe, rxUs, parseUs);
+}
+
+// Analog stick: throttle drives the rover, steer shapes the turn using the
+// persisted turnPct gain. Steering with no throttle pivots in place.
+void applyDrive(int throttle, int steer, bool probe = false, uint64_t rxUs = 0,
+                uint32_t parseUs = 0) {
+  const int t = echo::clampSigned100(throttle);
+  const int s = echo::clampSigned100(steer);
+
+  int turnPct;
+  portENTER_CRITICAL(&sharedMux);
+  turnPct = shared.turnPct;
+  portEXIT_CRITICAL(&sharedMux);
+
+  const char* name = "stop";
+  if (t > 0) name = "fwd";
+  else if (t < 0) name = "back";
+  else if (s > 0) name = "right";
+  else if (s < 0) name = "left";
+
+  commitMotion(echo::mixDrive(t, s, turnPct), name, t, s, probe, rxUs, parseUs);
 }
 
 void applyServoCommand(int pan, int tilt) {
@@ -249,6 +294,7 @@ void loadConfig() {
   const float threshold = prefs.getFloat("thr", THRESHOLD_C_DEFAULT);
   const uint32_t telemetryMs = prefs.getUInt("telMs", TELEMETRY_MS_DEFAULT);
   const uint32_t logMs = prefs.getUInt("logMs", LOG_MS_DEFAULT);
+  const int turnPct = prefs.getInt("turn", TURN_PCT_DEFAULT);
   const bool alertEnabled = prefs.getBool("alert", true);
   const String url = prefs.getString("url", ECHO_ALERT_URL);
   prefs.end();
@@ -260,6 +306,7 @@ void loadConfig() {
   shared.thresholdC = threshold;
   shared.telemetryMs = telemetryMs < 250 ? 250 : telemetryMs;
   shared.logMs = logMs < 250 ? 250 : logMs;
+  shared.turnPct = turnPct < 0 ? 0 : (turnPct > 200 ? 200 : turnPct);
   shared.alertEnabled = alertEnabled;
   memcpy(shared.alertUrl, urlBuf, sizeof(urlBuf));
   portEXIT_CRITICAL(&sharedMux);
@@ -271,6 +318,7 @@ void saveConfig() {
   prefs.putFloat("thr", s.thresholdC);
   prefs.putUInt("telMs", s.telemetryMs);
   prefs.putUInt("logMs", s.logMs);
+  prefs.putInt("turn", s.turnPct);
   prefs.putBool("alert", s.alertEnabled);
   prefs.putString("url", s.alertUrl);
   prefs.end();
@@ -284,6 +332,7 @@ void applyConfig(JsonVariantConst body) {
   float threshold = cur.thresholdC;
   uint32_t telemetryMs = cur.telemetryMs;
   uint32_t logMs = cur.logMs;
+  int turnPct = cur.turnPct;
   bool alertEnabled = cur.alertEnabled;
   char url[ALERT_URL_MAX];
   snprintf(url, sizeof(url), "%s", cur.alertUrl);
@@ -292,6 +341,7 @@ void applyConfig(JsonVariantConst body) {
   const JsonVariantConst thresholdJson = body["thresholdC"];
   const JsonVariantConst telemetryJson = body["telemetryMs"];
   const JsonVariantConst logJson = body["logMs"];
+  const JsonVariantConst turnJson = body["turnPct"];
   const JsonVariantConst alertJson = body["alertEnabled"];
   const JsonVariantConst urlJson = body["alertUrl"];
   const JsonVariantConst epochJson = body["epoch"];
@@ -301,6 +351,7 @@ void applyConfig(JsonVariantConst body) {
   if (thresholdJson.is<float>()) threshold = thresholdJson.as<float>();
   if (telemetryJson.is<long long>()) telemetryMs = telemetryJson.as<uint32_t>();
   if (logJson.is<long long>()) logMs = logJson.as<uint32_t>();
+  if (turnJson.is<long long>()) turnPct = turnJson.as<int>();
   if (alertJson.is<bool>()) alertEnabled = alertJson.as<bool>();
   if (urlJson.is<const char*>()) snprintf(url, sizeof(url), "%s", urlJson.as<const char*>());
   // Refuse implausible epochs: 1.6e9 is 2020-09, anything less means a bad client.
@@ -310,15 +361,17 @@ void applyConfig(JsonVariantConst body) {
 
   telemetryMs = telemetryMs < 250 ? 250 : telemetryMs;
   logMs = logMs < 250 ? 250 : logMs;
+  turnPct = turnPct < 0 ? 0 : (turnPct > 200 ? 200 : turnPct);
 
   const bool changed = threshold != cur.thresholdC || telemetryMs != cur.telemetryMs ||
-                       logMs != cur.logMs || alertEnabled != cur.alertEnabled ||
-                       strcmp(url, cur.alertUrl) != 0;
+                       logMs != cur.logMs || turnPct != cur.turnPct ||
+                       alertEnabled != cur.alertEnabled || strcmp(url, cur.alertUrl) != 0;
 
   portENTER_CRITICAL(&sharedMux);
   shared.thresholdC = threshold;
   shared.telemetryMs = telemetryMs;
   shared.logMs = logMs;
+  shared.turnPct = turnPct;
   shared.alertEnabled = alertEnabled;
   memcpy(shared.alertUrl, url, sizeof(url));
   if (epoch) shared.pendingEpoch = epoch;
@@ -326,9 +379,9 @@ void applyConfig(JsonVariantConst body) {
 
   if (changed) {
     saveConfig();
-    Serial.printf("[cfg] threshold=%.1f telemetry=%lu log=%lu alert=%d\n", threshold,
+    Serial.printf("[cfg] threshold=%.1f telemetry=%lu log=%lu turn=%d alert=%d\n", threshold,
                   static_cast<unsigned long>(telemetryMs),
-                  static_cast<unsigned long>(logMs), alertEnabled ? 1 : 0);
+                  static_cast<unsigned long>(logMs), turnPct, alertEnabled ? 1 : 0);
   }
 }
 
@@ -348,6 +401,9 @@ String statusJson() {
   doc["left"] = state.actual.left;
   doc["right"] = state.actual.right;
   doc["speed"] = state.speed;
+  doc["throttle"] = state.throttle;
+  doc["steer"] = state.steer;
+  doc["turnPct"] = state.turnPct;
   doc["move"] = state.move;
   doc["pan"] = state.pan;
   doc["tilt"] = state.tilt;
@@ -366,7 +422,11 @@ String statusJson() {
 void handleCommand(JsonVariantConst body, bool probe = false, uint64_t rxUs = 0,
                    uint32_t parseUs = 0) {
   // Servo-only messages omit `move`, so they must not stop the motors as a side effect.
-  if (!body["move"].isNull() || !body["speed"].isNull()) {
+  if (!body["throttle"].isNull() || !body["steer"].isNull()) {
+    const Shared cur = snapshot();
+    applyDrive(body["throttle"] | cur.throttle, body["steer"] | cur.steer, probe, rxUs,
+               parseUs);
+  } else if (!body["move"].isNull() || !body["speed"].isNull()) {
     applyCommand(body["move"] | "stop", body["speed"] | 60, probe, rxUs, parseUs);
   }
   if (!body["pan"].isNull() || !body["tilt"].isNull()) {
@@ -508,6 +568,7 @@ void publishTelemetry() {
   doc["tilt"] = s.tilt;
   doc["telemetryMs"] = s.telemetryMs;
   doc["logMs"] = s.logMs;
+  doc["turnPct"] = s.turnPct;
   doc["alertUrl"] = s.alertUrl;
   doc["heap"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   doc["rssi"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
@@ -833,7 +894,12 @@ void setup() {
   Wire.begin(PIN_SDA, PIN_SCL);
   mlxReady = mlx.begin();
   rtcReady = rtc.begin();
-  if (rtcReady && rtc.lostPower()) Serial.println("[rtc] lost power, clock needs setting");
+  // OSF means the coin cell lost power. Restore from the build timestamp so the
+  // clock is usable straight away; the dashboard can send an exact epoch later.
+  if (rtcReady && (rtc.lostPower() || rtc.now().year() < 2020)) {
+    rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+    Serial.println("[rtc] clock was unset, restored from build time");
+  }
   Serial.printf("[i2c] mlx90614=%d ds3231=%d\n", mlxReady ? 1 : 0, rtcReady ? 1 : 0);
 
   SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);

@@ -2,6 +2,12 @@
 
 Guidance for agents working in this repository.
 
+## Absolute rules
+
+- Do only what the user asked. No extra refactors, files, docs, renames or "improvements".
+- Move fast. One build, one test, one flash attempt. Do not loop retries or re-diagnose the same failure.
+- Be the smart lazy person: take the shortest path that satisfies the request. Ask only when truly blocked.
+
 ## What this is
 
 ESP32 Arduino firmware (`src/main.cpp`) that serves a Vite + Tailwind frontend from flash and accepts control over MQTT. The frontend is embedded as a generated C++ header, so firmware and UI ship as one `.bin`.
