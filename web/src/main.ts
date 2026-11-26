@@ -2,6 +2,7 @@ import './style.css';
 import mqtt from 'mqtt';
 
 type Move = 'fwd' | 'back' | 'left' | 'right' | 'stop';
+type Mode = 'split' | 'stick';
 
 interface StateMsg {
   uptimeMs: number;
@@ -18,6 +19,11 @@ interface StateMsg {
   throttle: number;
   steer: number;
   turnPct: number;
+  rampStep: number;
+  rampMs: number;
+  brakePct: number;
+  coastMs: number;
+  coasting?: boolean;
   move: Move;
   pan: number;
   tilt: number;
@@ -42,6 +48,10 @@ interface Telemetry {
   telemetryMs: number;
   logMs: number;
   turnPct: number;
+  rampStep: number;
+  rampMs: number;
+  brakePct: number;
+  coastMs: number;
   alertUrl: string;
   heap: number;
   rssi: number;
@@ -66,24 +76,36 @@ const els = {
   bannerText: $('alert-text'),
   lat: $('lat'),
   loop: $('loop'),
+  loopHz: $('loop-hz'),
   heap: $('heap'),
   rssi: $('rssi'),
-  thr: $('thr'),
-  steer: $('steer'),
   motorL: $('motor-l'),
   motorR: $('motor-r'),
+  barL: $('bar-l'),
+  barR: $('bar-r'),
   speed: $<HTMLInputElement>('speed'),
   speedLabel: $('speed-label'),
   stop: $<HTMLButtonElement>('stop'),
   fs: $<HTMLButtonElement>('fs'),
+  splitPad: $('split-pad'),
+  stickPad: $('stick-pad'),
+  coastInd: $('coast-ind'),
+  thrVal: $('thr-val'),
+  steerVal: $('steer-val'),
+  lblUp: $('lbl-up'),
+  lblDown: $('lbl-down'),
+  lblLeft: $('lbl-left'),
+  lblRight: $('lbl-right'),
+  revThr: $<HTMLButtonElement>('rev-thr'),
+  revSteer: $<HTMLButtonElement>('rev-steer'),
   stick: $('stick'),
   knob: $('knob'),
+  stickThr: $('stick-thr'),
+  stickSteer: $('stick-steer'),
   pan: $<HTMLInputElement>('pan'),
   panLabel: $('pan-label'),
   tilt: $<HTMLInputElement>('tilt'),
   tiltLabel: $('tilt-label'),
-  panMini: $('pan-mini'),
-  tiltMini: $('tilt-mini'),
   tObj: $('t-obj'),
   tAmb: $('t-amb'),
   clock: $('clock'),
@@ -98,6 +120,12 @@ const els = {
   cfgUrl: $<HTMLInputElement>('cfg-url'),
   cfgTurn: $<HTMLInputElement>('cfg-turn'),
   cfgTurnLabel: $('cfg-turn-label'),
+  cfgRStep: $<HTMLInputElement>('cfg-rstep'),
+  cfgRms: $<HTMLInputElement>('cfg-rms'),
+  cfgCoast: $<HTMLInputElement>('cfg-coast'),
+  cfgCoastLabel: $('cfg-coast-label'),
+  cfgBrake: $<HTMLInputElement>('cfg-brake'),
+  cfgBrakeLabel: $('cfg-brake-label'),
   cfgApply: $<HTMLButtonElement>('cfg-apply'),
   cfgClock: $<HTMLButtonElement>('cfg-clock'),
   viewDrive: $('view-drive'),
@@ -116,6 +144,25 @@ const TOPIC_TELEMETRY = 'echo/telemetry';
 const TOPIC_CONFIG = 'echo/config';
 const TOPIC_ALERT = 'echo/alert';
 
+// localStorage throws in some private-browsing modes; settings persistence is
+// a nicety, so a failure must not break the controller.
+const store = {
+  get(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set(key: string, value: string) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // ignore
+    }
+  },
+};
+
 let client: ReturnType<typeof mqtt.connect> | null = null;
 let connected = false;
 
@@ -128,7 +175,7 @@ let alertUntil = 0;
 const roundtrip = (values: number[], p: number) =>
   values.length ? values[Math.min(values.length - 1, Math.floor((p / 100) * values.length))] : NaN;
 
-const maxSpeed = () => Number(els.speed.value);
+const speedCap = () => Number(els.speed.value);
 
 function publishCmd(payload: Record<string, unknown>, measured = false) {
   if (!client || !connected) return;
@@ -166,8 +213,8 @@ function connectMqtt() {
 
   client.on('connect', () => {
     connected = true;
-    els.mqttDot.className = 'size-2.5 rounded-full bg-grass';
-    els.mqttLabel.textContent = 'MQTT live';
+    els.mqttDot.className = 'status-dot ok';
+    els.mqttLabel.textContent = 'LIVE';
     client?.subscribe(TOPIC_STATE, { qos: 0 });
     client?.subscribe(TOPIC_TELEMETRY, { qos: 0 });
     client?.subscribe(TOPIC_ALERT, { qos: 1 });
@@ -192,49 +239,211 @@ function connectMqtt() {
 
   client.on('error', (err) => {
     console.error('[mqtt]', err.message);
-    els.mqttDot.className = 'size-2.5 rounded-full bg-blush';
-    els.mqttLabel.textContent = 'MQTT error';
+    els.mqttDot.className = 'status-dot bad';
+    els.mqttLabel.textContent = 'ERROR';
   });
 
   client.on('close', () => {
     connected = false;
-    els.mqttDot.className = 'size-2.5 rounded-full bg-slate-300';
-    els.mqttLabel.textContent = 'MQTT offline';
+    els.mqttDot.className = 'status-dot';
+    els.mqttLabel.textContent = 'OFF';
   });
 }
 
 // ---- views -----------------------------------------------------------------
 
+let view: 'drive' | 'settings' = 'drive';
+
 function showView(name: 'drive' | 'settings') {
+  view = name;
   const drive = name === 'drive';
   els.viewDrive.classList.toggle('hidden', !drive);
-  els.viewDrive.classList.toggle('flex', drive);
   els.viewSettings.classList.toggle('hidden', drive);
-  els.viewSettings.classList.toggle('flex', !drive);
 
   for (const tab of document.querySelectorAll<HTMLButtonElement>('[data-view]')) {
     tab.setAttribute('aria-selected', String(tab.dataset.view === name));
   }
   // A drive that stays latched while the settings tab is open would be a bug.
-  if (!drive) endStick();
+  if (!drive) stopAll();
 }
 
 for (const tab of document.querySelectorAll<HTMLButtonElement>('[data-view]')) {
   tab.addEventListener('click', () => showView(tab.dataset.view as 'drive' | 'settings'));
 }
 
+// ---- drive state -----------------------------------------------------------
+
+// Split mode drives two independent axes: throttle (forward/back) and steer
+// (left/right). The reverse toggles flip the sign on the way out, so the same
+// pads can be remapped without touching the firmware.
+let mode: Mode = store.get('echo-mode') === 'stick' ? 'stick' : 'split';
+let revThr = store.get('echo-rev-thr') === '1';
+let revSteer = store.get('echo-rev-steer') === '1';
+type Dir = 'up' | 'down' | 'left' | 'right';
+
+let axes = { throttle: 0, steer: 0 };
+let stickVec = { dx: 0, dy: 0 };
+let stickDrive = { throttle: 0, steer: 0 };
+let stickPointer: number | null = null;
+let keepalive: number | undefined;
+
+// Every direction is a momentary button: hold to drive, release to stop. Tokens
+// are prefixed so a pointer and a keyboard key never cancel each other.
+const held: Record<Dir, Set<string>> = {
+  up: new Set(),
+  down: new Set(),
+  left: new Set(),
+  right: new Set(),
+};
+
+const effThrottle = () => (revThr ? -axes.throttle : axes.throttle);
+const effSteer = () => (revSteer ? -axes.steer : axes.steer);
+
+function renderAxes() {
+  els.thrVal.textContent = String(effThrottle());
+  els.steerVal.textContent = String(effSteer());
+  els.revThr.setAttribute('aria-pressed', String(revThr));
+  els.revSteer.setAttribute('aria-pressed', String(revSteer));
+  els.lblUp.textContent = revThr ? 'MUNDUR' : 'MAJU';
+  els.lblDown.textContent = revThr ? 'MAJU' : 'MUNDUR';
+  els.lblLeft.textContent = revSteer ? 'KANAN' : 'KIRI';
+  els.lblRight.textContent = revSteer ? 'KIRI' : 'KANAN';
+}
+
+// Throttle magnitude follows the Max speed slider; steering keeps full authority.
+function recomputeAxes() {
+  const cap = speedCap();
+  const up = held.up.size ? 1 : 0;
+  const down = held.down.size ? 1 : 0;
+  const left = held.left.size ? 1 : 0;
+  const right = held.right.size ? 1 : 0;
+  axes.throttle = (up - down) * cap;
+  axes.steer = (right - left) * 100;
+  renderAxes();
+}
+
+function paintHeld() {
+  for (const btn of els.splitPad.querySelectorAll<HTMLButtonElement>('.pad')) {
+    const dir = btn.dataset.hold as Dir;
+    btn.classList.toggle('held', held[dir].size > 0);
+  }
+}
+
+function releaseDir(dir: Dir, token: string) {
+  if (!held[dir].delete(token)) return;
+  paintHeld();
+  recomputeAxes();
+  syncKeepalive();
+  if (!isActive()) publishCmd({ throttle: 0, steer: 0 });
+}
+
+function clearHeld() {
+  for (const dir of ['up', 'down', 'left', 'right'] as const) held[dir].clear();
+  paintHeld();
+  axes = { throttle: 0, steer: 0 };
+  renderAxes();
+}
+
+function sendCurrent(measured = false) {
+  if (mode === 'split') {
+    publishCmd({ throttle: effThrottle(), steer: effSteer() }, measured);
+  } else {
+    publishCmd({ ...stickDrive }, measured);
+  }
+}
+
+const isActive = () =>
+  mode === 'split' ? effThrottle() !== 0 || effSteer() !== 0 : stickPointer !== null;
+
+function syncKeepalive() {
+  if (isActive()) {
+    if (keepalive === undefined) {
+      keepalive = window.setInterval(() => sendCurrent(), 200);
+    }
+  } else {
+    window.clearInterval(keepalive);
+    keepalive = undefined;
+  }
+}
+
+for (const btn of els.splitPad.querySelectorAll<HTMLButtonElement>('.pad')) {
+  const dir = btn.dataset.hold as Dir;
+
+  btn.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    try {
+      btn.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointers have no capture target; hold/release still work.
+    }
+    held[dir].add(`p${event.pointerId}`);
+    paintHeld();
+    recomputeAxes();
+    sendCurrent(true);
+    syncKeepalive();
+  });
+
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+    btn.addEventListener(type, (event) => {
+      releaseDir(dir, `p${event.pointerId}`);
+      btn.classList.toggle('held', held[dir].size > 0);
+    });
+  }
+
+  btn.addEventListener('contextmenu', (event) => event.preventDefault());
+}
+
+els.revThr.addEventListener('click', () => {
+  revThr = !revThr;
+  store.set('echo-rev-thr', revThr ? '1' : '0');
+  renderAxes();
+  if (mode === 'split' && isActive()) sendCurrent(true);
+  navigator.vibrate?.(8);
+});
+
+els.revSteer.addEventListener('click', () => {
+  revSteer = !revSteer;
+  store.set('echo-rev-steer', revSteer ? '1' : '0');
+  renderAxes();
+  if (mode === 'split' && isActive()) sendCurrent(true);
+  navigator.vibrate?.(8);
+});
+
+// ---- mode switch -----------------------------------------------------------
+
+function paintMode() {
+  els.splitPad.classList.toggle('hidden', mode !== 'split');
+  els.stickPad.classList.toggle('hidden', mode !== 'stick');
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+    btn.setAttribute('aria-selected', String(btn.dataset.mode === mode));
+  }
+}
+
+function setMode(next: Mode) {
+  if (next === mode) return;
+  if (mode === 'stick') {
+    endStick(false);
+  } else {
+    clearHeld();
+  }
+  mode = next;
+  store.set('echo-mode', next);
+  paintMode();
+  window.clearInterval(keepalive);
+  keepalive = undefined;
+  // Make sure the rover is stopped while the operator switches handles.
+  publishCmd({ throttle: 0, steer: 0, brake: true });
+  navigator.vibrate?.(8);
+}
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
+  btn.addEventListener('click', () => setMode(btn.dataset.mode as Mode));
+}
+
 // ---- joystick --------------------------------------------------------------
 // The stick is a vector: up/down is throttle, left/right is steering. The device
 // keeps the outer wheel at the throttle speed and scales the inner wheel by the
 // turnPct setting, so pushing sideways with no throttle spins in place.
-
-let stickPointer: number | null = null;
-let driveTimer: number | undefined;
-let drive = { throttle: 0, steer: 0 };
-
-function stickSend(measured = false) {
-  publishCmd({ ...drive }, measured);
-}
 
 function paintKnob(dx: number, dy: number, radius: number) {
   els.knob.style.transform = `translate(calc(-50% + ${dx * radius}px), calc(-50% + ${dy * radius}px))`;
@@ -257,11 +466,14 @@ function updateStick(event: PointerEvent) {
     dy = 0;
   }
 
+  stickVec = { dx, dy };
   paintKnob(dx, dy, radius);
-  drive = {
-    throttle: Math.round(-dy * maxSpeed()),
+  stickDrive = {
+    throttle: Math.round(-dy * speedCap()),
     steer: Math.round(dx * 100),
   };
+  els.stickThr.textContent = String(stickDrive.throttle);
+  els.stickSteer.textContent = String(stickDrive.steer);
 }
 
 function startStick(event: PointerEvent) {
@@ -270,14 +482,11 @@ function startStick(event: PointerEvent) {
   els.stick.setPointerCapture(event.pointerId);
   els.knob.classList.add('active');
   updateStick(event);
-  stickSend(true);
-
-  // Hold-to-drive: the firmware stops after 1200 ms without a command.
-  window.clearInterval(driveTimer);
-  driveTimer = window.setInterval(() => stickSend(), 180);
+  sendCurrent(true);
+  syncKeepalive();
 }
 
-function endStick() {
+function endStick(send = true) {
   if (stickPointer !== null) {
     try {
       els.stick.releasePointerCapture(stickPointer);
@@ -286,12 +495,14 @@ function endStick() {
     }
   }
   stickPointer = null;
-  window.clearInterval(driveTimer);
-  driveTimer = undefined;
+  stickVec = { dx: 0, dy: 0 };
+  stickDrive = { throttle: 0, steer: 0 };
   els.knob.classList.remove('active');
   els.knob.style.transform = 'translate(-50%, -50%)';
-  drive = { throttle: 0, steer: 0 };
-  publishCmd({ throttle: 0, steer: 0 });
+  els.stickThr.textContent = '0';
+  els.stickSteer.textContent = '0';
+  syncKeepalive();
+  if (send) publishCmd({ throttle: 0, steer: 0 });
 }
 
 els.stick.addEventListener('pointerdown', startStick);
@@ -306,19 +517,87 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const
   });
 }
 
-els.stop.addEventListener('pointerdown', () => {
-  endStick();
+// ---- stop / speed ----------------------------------------------------------
+
+function stopAll() {
+  if (mode === 'stick') endStick(false);
+  clearHeld();
+  syncKeepalive();
+  // brake:true skips the inertia glide; STOP is a hard stop.
+  publishCmd({ throttle: 0, steer: 0, brake: true });
+}
+
+els.stop.addEventListener('pointerdown', (event) => {
+  event.preventDefault();
+  stopAll();
 });
 
 els.speed.addEventListener('input', () => {
   els.speedLabel.textContent = `${els.speed.value}%`;
-  // Rescale a held stick immediately so the cap applies without releasing.
-  if (stickPointer !== null) {
-    drive.throttle = Math.sign(drive.throttle) * Math.min(Math.abs(drive.throttle), maxSpeed());
-    stickSend();
+  store.set('echo-speed', els.speed.value);
+  if (mode === 'split') {
+    recomputeAxes();
+  } else if (stickPointer !== null) {
+    stickDrive = {
+      throttle: Math.round(-stickVec.dy * speedCap()),
+      steer: Math.round(stickVec.dx * 100),
+    };
+    els.stickThr.textContent = String(stickDrive.throttle);
+    els.stickSteer.textContent = String(stickDrive.steer);
   }
+  if (isActive()) sendCurrent();
 });
-els.speedLabel.textContent = `${els.speed.value}%`;
+
+// ---- keyboard --------------------------------------------------------------
+// Desktop: hold WASD or the arrow keys to drive, space stops.
+
+const KEY_DIRS: Record<string, Dir> = {
+  arrowup: 'up',
+  w: 'up',
+  arrowdown: 'down',
+  s: 'down',
+  arrowleft: 'left',
+  a: 'left',
+  arrowright: 'right',
+  d: 'right',
+};
+
+function isFormField(event: KeyboardEvent): boolean {
+  const target = event.target as HTMLElement | null;
+  if (!target) return false;
+  return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+}
+
+function onKeyDown(event: KeyboardEvent) {
+  if (view !== 'drive' || mode !== 'split' || isFormField(event)) return;
+
+  if (event.key === ' ' || event.key === 'Escape') {
+    event.preventDefault();
+    stopAll();
+    return;
+  }
+
+  const dir = KEY_DIRS[event.key.toLowerCase()];
+  if (!dir) return;
+  event.preventDefault();
+  if (event.repeat) return;
+
+  held[dir].add(`k${dir}`);
+  paintHeld();
+  recomputeAxes();
+  sendCurrent(true);
+  syncKeepalive();
+}
+
+function onKeyUp(event: KeyboardEvent) {
+  if (mode !== 'split' || isFormField(event)) return;
+  const dir = KEY_DIRS[event.key.toLowerCase()];
+  if (!dir) return;
+  releaseDir(dir, `k${dir}`);
+}
+
+window.addEventListener('keydown', onKeyDown);
+window.addEventListener('keyup', onKeyUp);
 
 // ---- state -----------------------------------------------------------------
 
@@ -344,9 +623,24 @@ function seedInput(input: HTMLInputElement, value: string) {
   input.value = value;
 }
 
+function setBar(el: HTMLElement, value: number) {
+  el.style.width = `${Math.min(100, Math.abs(value))}%`;
+  el.classList.toggle('rev', value < 0);
+}
+
+function formatUptime(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
 function applyTelemetry(t: Telemetry) {
   els.tObj.textContent = t.tObj === null ? '–' : `${t.tObj.toFixed(1)}°C`;
-  els.tAmb.textContent = t.tAmb === null ? '–' : `${t.tAmb.toFixed(1)}°C`;
+  els.tAmb.textContent = t.tAmb === null ? 'amb –' : `amb ${t.tAmb.toFixed(1)}°C`;
   els.clock.textContent = t.rtc ?? (t.rtcOk ? '–' : 'no RTC');
   els.sdState.textContent = t.sdOk ? `${t.logLines} rows` : 'no card';
   els.drops.textContent = `drops ${t.drops}`;
@@ -354,6 +648,8 @@ function applyTelemetry(t: Telemetry) {
   seedInput(els.cfgThreshold, t.thresholdC.toFixed(1));
   seedInput(els.cfgTelemetry, String(t.telemetryMs));
   seedInput(els.cfgLog, String(t.logMs));
+  seedInput(els.cfgRStep, String(t.rampStep));
+  seedInput(els.cfgRms, String(t.rampMs));
   seedInput(els.cfgUrl, t.alertUrl);
   if (document.activeElement !== els.cfgAlert) els.cfgAlert.checked = t.alertEnabled;
 
@@ -361,45 +657,52 @@ function applyTelemetry(t: Telemetry) {
     els.cfgTurn.value = String(t.turnPct);
     els.cfgTurnLabel.textContent = `${t.turnPct}%`;
   }
+  if (document.activeElement !== els.cfgCoast) {
+    seedInput(els.cfgCoast, String(t.coastMs));
+    els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
+  }
+  if (document.activeElement !== els.cfgBrake) {
+    seedInput(els.cfgBrake, String(t.brakePct));
+    els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
+  }
 
   setAlert(t.alert || Date.now() < alertUntil, t.tObj, t.thresholdC);
 }
 
 function applyState(s: StateMsg) {
-  els.host.textContent = `${s.ip || 'offline'} · ${s.rssi} dBm · ${Math.round(s.loopHz)} Hz`;
-  els.mqttDot.className = `size-2.5 rounded-full ${s.mqtt ? 'bg-grass' : 'bg-slate-300'}`;
-  els.mqttLabel.textContent = s.mqtt ? 'MQTT live' : 'MQTT';
+  els.host.textContent = s.ip || 'offline';
+  els.mqttDot.className = `status-dot${s.mqtt ? ' ok' : ''}`;
+  els.mqttLabel.textContent = s.mqtt ? 'LIVE' : 'OFF';
+  els.loopHz.textContent = String(Math.round(s.loopHz));
   els.loop.textContent = s.loopMaxGapMs.toFixed(0);
   els.heap.textContent = (s.heap / 1024).toFixed(0);
   els.rssi.textContent = String(s.rssi);
-  els.thr.textContent = String(s.throttle ?? 0);
-  els.steer.textContent = String(s.steer ?? 0);
   els.motorL.textContent = String(s.left);
   els.motorR.textContent = String(s.right);
-  els.uptime.textContent = `uptime ${Math.floor(s.uptimeMs / 1000)}s`;
+  setBar(els.barL, s.left);
+  setBar(els.barR, s.right);
+  els.uptime.textContent = formatUptime(s.uptimeMs);
   els.cmdCount.textContent = `cmds ${s.cmdCount}`;
+  els.coastInd.classList.toggle('on', !!s.coasting);
 
   if (document.activeElement !== els.pan) {
     els.pan.value = String(s.pan);
     els.panLabel.textContent = `${s.pan}°`;
-    els.panMini.textContent = `${s.pan}°`;
   }
   if (document.activeElement !== els.tilt) {
     els.tilt.value = String(s.tilt);
     els.tiltLabel.textContent = `${s.tilt}°`;
-    els.tiltMini.textContent = `${s.tilt}°`;
   }
 }
 
 // ---- servos ----------------------------------------------------------------
 
-for (const [input, label, mini] of [
-  [els.pan, els.panLabel, els.panMini],
-  [els.tilt, els.tiltLabel, els.tiltMini],
+for (const [input, label] of [
+  [els.pan, els.panLabel],
+  [els.tilt, els.tiltLabel],
 ] as const) {
   input.addEventListener('input', () => {
     label.textContent = `${input.value}°`;
-    mini.textContent = `${input.value}°`;
     // Throttle: the firmware ramps servos anyway, so a burst of messages adds nothing.
     if (servoTimer !== undefined) return;
     servoTimer = window.setTimeout(() => {
@@ -415,6 +718,14 @@ els.cfgTurn.addEventListener('input', () => {
   els.cfgTurnLabel.textContent = `${els.cfgTurn.value}%`;
 });
 
+els.cfgCoast.addEventListener('input', () => {
+  els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
+});
+
+els.cfgBrake.addEventListener('input', () => {
+  els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
+});
+
 els.cfgApply.addEventListener('click', () => {
   configLockUntil = Date.now() + 3000;
   publishConfig({
@@ -422,6 +733,10 @@ els.cfgApply.addEventListener('click', () => {
     telemetryMs: Number(els.cfgTelemetry.value),
     logMs: Number(els.cfgLog.value),
     turnPct: Number(els.cfgTurn.value),
+    rampStep: Number(els.cfgRStep.value),
+    rampMs: Number(els.cfgRms.value),
+    coastMs: Number(els.cfgCoast.value),
+    brakePct: Number(els.cfgBrake.value),
     alertEnabled: els.cfgAlert.checked,
     alertUrl: els.cfgUrl.value.trim(),
   });
@@ -461,7 +776,16 @@ document.addEventListener('fullscreenchange', async () => {
   }
 });
 
-window.addEventListener('blur', endStick);
-window.addEventListener('pagehide', endStick);
+window.addEventListener('blur', stopAll);
+window.addEventListener('pagehide', stopAll);
 
+// ---- init ------------------------------------------------------------------
+
+const savedSpeed = store.get('echo-speed');
+if (savedSpeed !== null) els.speed.value = savedSpeed;
+els.speedLabel.textContent = `${els.speed.value}%`;
+els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
+els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
+renderAxes();
+paintMode();
 connectMqtt();

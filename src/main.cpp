@@ -75,8 +75,11 @@ constexpr uint8_t SERVO_BITS = 16;
 constexpr uint32_t SERVO_MAX_DUTY = (1u << SERVO_BITS) - 1u;
 
 constexpr uint32_t CMD_TIMEOUT_MS = 1200;   // hold-to-drive: stop when commands stop
-constexpr uint32_t RAMP_STEP = 25;          // percent per ramp tick
-constexpr uint32_t RAMP_INTERVAL_MS = 15;
+constexpr int RAMP_STEP_DEFAULT = 25;       // percent per ramp tick
+constexpr uint32_t RAMP_MS_DEFAULT = 15;    // ms between ramp ticks
+constexpr int BRAKE_PCT_DEFAULT = 60;       // extra decel strength when slowing down
+constexpr uint32_t COAST_MS_DEFAULT = 150;  // glide kept after an explicit release
+constexpr uint32_t COAST_MS_MAX = 800;
 constexpr uint32_t STATE_HEARTBEAT_MS = 5000;
 constexpr uint32_t WIFI_RETRY_MS = 5000;
 
@@ -138,6 +141,11 @@ struct Shared {
   uint32_t telemetryMs = TELEMETRY_MS_DEFAULT;
   uint32_t logMs = LOG_MS_DEFAULT;
   int turnPct = TURN_PCT_DEFAULT;
+  int rampStep = RAMP_STEP_DEFAULT;
+  uint32_t rampMs = RAMP_MS_DEFAULT;
+  int brakePct = BRAKE_PCT_DEFAULT;
+  uint32_t coastMs = COAST_MS_DEFAULT;
+  uint32_t coastUntil = 0;  // millis deadline; 0 means no glide pending
   bool alertEnabled = true;
   char alertUrl[ALERT_URL_MAX] = ECHO_ALERT_URL;
 
@@ -221,14 +229,24 @@ void writeServo(uint8_t pin, int angle) {
 
 // One commit path for both the legacy `move` commands and the analog drive.
 void commitMotion(const echo::Motors& target, const char* name, int throttle, int steer,
-                  bool probe, uint64_t rxUs, uint32_t parseUs) {
+                  bool probe, uint64_t rxUs, uint32_t parseUs, bool hardStop = false) {
   const uint32_t applyStart = micros();
+  const uint32_t now = millis();
   char moveName[sizeof(shared.move)];
   snprintf(moveName, sizeof(moveName), "%s", name ? name : "stop");
   const int peak = abs(throttle) > abs(steer) ? abs(throttle) : abs(steer);
+  const bool stopping = target.left == 0 && target.right == 0;
 
   portENTER_CRITICAL(&sharedMux);
-  shared.target = target;
+  const bool wasMoving = shared.target.left != 0 || shared.target.right != 0;
+  if (stopping && wasMoving && !hardStop && shared.coastUntil == 0 && shared.coastMs > 0) {
+    // First stop after driving: hold the previous target for the glide window.
+    shared.coastUntil = now + shared.coastMs;
+  } else {
+    // A repeated stop (STOP button or a second release) brakes at once.
+    shared.coastUntil = 0;
+    shared.target = target;
+  }
   shared.throttle = throttle;
   shared.steer = steer;
   shared.speed = echo::clampPercent(peak);
@@ -247,7 +265,7 @@ void commitMotion(const echo::Motors& target, const char* name, int throttle, in
 }
 
 void applyCommand(const char* move, int speed, bool probe = false, uint64_t rxUs = 0,
-                  uint32_t parseUs = 0) {
+                  uint32_t parseUs = 0, bool hardStop = false) {
   const int s = echo::clampPercent(speed);
   int throttle = 0;
   int steer = 0;
@@ -257,13 +275,13 @@ void applyCommand(const char* move, int speed, bool probe = false, uint64_t rxUs
     else if (strcmp(move, "left") == 0) steer = -s;
     else if (strcmp(move, "right") == 0) steer = s;
   }
-  commitMotion(echo::mixMove(move, speed), move, throttle, steer, probe, rxUs, parseUs);
+  commitMotion(echo::mixMove(move, speed), move, throttle, steer, probe, rxUs, parseUs, hardStop);
 }
 
 // Analog stick: throttle drives the rover, steer shapes the turn using the
 // persisted turnPct gain. Steering with no throttle pivots in place.
 void applyDrive(int throttle, int steer, bool probe = false, uint64_t rxUs = 0,
-                uint32_t parseUs = 0) {
+                uint32_t parseUs = 0, bool hardStop = false) {
   const int t = echo::clampSigned100(throttle);
   const int s = echo::clampSigned100(steer);
 
@@ -278,7 +296,7 @@ void applyDrive(int throttle, int steer, bool probe = false, uint64_t rxUs = 0,
   else if (s > 0) name = "right";
   else if (s < 0) name = "left";
 
-  commitMotion(echo::mixDrive(t, s, turnPct), name, t, s, probe, rxUs, parseUs);
+  commitMotion(echo::mixDrive(t, s, turnPct), name, t, s, probe, rxUs, parseUs, hardStop);
 }
 
 void applyServoCommand(int pan, int tilt) {
@@ -295,6 +313,10 @@ void loadConfig() {
   const uint32_t telemetryMs = prefs.getUInt("telMs", TELEMETRY_MS_DEFAULT);
   const uint32_t logMs = prefs.getUInt("logMs", LOG_MS_DEFAULT);
   const int turnPct = prefs.getInt("turn", TURN_PCT_DEFAULT);
+  const int rampStep = prefs.getInt("rStep", RAMP_STEP_DEFAULT);
+  const uint32_t rampMs = prefs.getUInt("rMs", RAMP_MS_DEFAULT);
+  const int brakePct = prefs.getInt("brk", BRAKE_PCT_DEFAULT);
+  const uint32_t coastMs = prefs.getUInt("coast", COAST_MS_DEFAULT);
   const bool alertEnabled = prefs.getBool("alert", true);
   const String url = prefs.getString("url", ECHO_ALERT_URL);
   prefs.end();
@@ -307,6 +329,11 @@ void loadConfig() {
   shared.telemetryMs = telemetryMs < 250 ? 250 : telemetryMs;
   shared.logMs = logMs < 250 ? 250 : logMs;
   shared.turnPct = turnPct < 0 ? 0 : (turnPct > 200 ? 200 : turnPct);
+  shared.rampStep = rampStep < 1 ? 1 : (rampStep > 100 ? 100 : rampStep);
+  shared.rampMs = rampMs < 5 ? 5 : (rampMs > 200 ? 200 : rampMs);
+  shared.brakePct = brakePct < 0 ? 0 : (brakePct > 100 ? 100 : brakePct);
+  shared.coastMs = coastMs > COAST_MS_MAX ? COAST_MS_MAX : coastMs;
+  shared.coastUntil = 0;
   shared.alertEnabled = alertEnabled;
   memcpy(shared.alertUrl, urlBuf, sizeof(urlBuf));
   portEXIT_CRITICAL(&sharedMux);
@@ -319,6 +346,10 @@ void saveConfig() {
   prefs.putUInt("telMs", s.telemetryMs);
   prefs.putUInt("logMs", s.logMs);
   prefs.putInt("turn", s.turnPct);
+  prefs.putInt("rStep", s.rampStep);
+  prefs.putUInt("rMs", s.rampMs);
+  prefs.putInt("brk", s.brakePct);
+  prefs.putUInt("coast", s.coastMs);
   prefs.putBool("alert", s.alertEnabled);
   prefs.putString("url", s.alertUrl);
   prefs.end();
@@ -333,6 +364,10 @@ void applyConfig(JsonVariantConst body) {
   uint32_t telemetryMs = cur.telemetryMs;
   uint32_t logMs = cur.logMs;
   int turnPct = cur.turnPct;
+  int rampStep = cur.rampStep;
+  uint32_t rampMs = cur.rampMs;
+  int brakePct = cur.brakePct;
+  uint32_t coastMs = cur.coastMs;
   bool alertEnabled = cur.alertEnabled;
   char url[ALERT_URL_MAX];
   snprintf(url, sizeof(url), "%s", cur.alertUrl);
@@ -342,6 +377,10 @@ void applyConfig(JsonVariantConst body) {
   const JsonVariantConst telemetryJson = body["telemetryMs"];
   const JsonVariantConst logJson = body["logMs"];
   const JsonVariantConst turnJson = body["turnPct"];
+  const JsonVariantConst rampStepJson = body["rampStep"];
+  const JsonVariantConst rampMsJson = body["rampMs"];
+  const JsonVariantConst brakeJson = body["brakePct"];
+  const JsonVariantConst coastJson = body["coastMs"];
   const JsonVariantConst alertJson = body["alertEnabled"];
   const JsonVariantConst urlJson = body["alertUrl"];
   const JsonVariantConst epochJson = body["epoch"];
@@ -352,6 +391,10 @@ void applyConfig(JsonVariantConst body) {
   if (telemetryJson.is<long long>()) telemetryMs = telemetryJson.as<uint32_t>();
   if (logJson.is<long long>()) logMs = logJson.as<uint32_t>();
   if (turnJson.is<long long>()) turnPct = turnJson.as<int>();
+  if (rampStepJson.is<long long>()) rampStep = rampStepJson.as<int>();
+  if (rampMsJson.is<long long>()) rampMs = rampMsJson.as<uint32_t>();
+  if (brakeJson.is<long long>()) brakePct = brakeJson.as<int>();
+  if (coastJson.is<long long>()) coastMs = coastJson.as<uint32_t>();
   if (alertJson.is<bool>()) alertEnabled = alertJson.as<bool>();
   if (urlJson.is<const char*>()) snprintf(url, sizeof(url), "%s", urlJson.as<const char*>());
   // Refuse implausible epochs: 1.6e9 is 2020-09, anything less means a bad client.
@@ -362,9 +405,15 @@ void applyConfig(JsonVariantConst body) {
   telemetryMs = telemetryMs < 250 ? 250 : telemetryMs;
   logMs = logMs < 250 ? 250 : logMs;
   turnPct = turnPct < 0 ? 0 : (turnPct > 200 ? 200 : turnPct);
+  rampStep = rampStep < 1 ? 1 : (rampStep > 100 ? 100 : rampStep);
+  rampMs = rampMs < 5 ? 5 : (rampMs > 200 ? 200 : rampMs);
+  brakePct = brakePct < 0 ? 0 : (brakePct > 100 ? 100 : brakePct);
+  coastMs = coastMs > COAST_MS_MAX ? COAST_MS_MAX : coastMs;
 
   const bool changed = threshold != cur.thresholdC || telemetryMs != cur.telemetryMs ||
                        logMs != cur.logMs || turnPct != cur.turnPct ||
+                       rampStep != cur.rampStep || rampMs != cur.rampMs ||
+                       brakePct != cur.brakePct || coastMs != cur.coastMs ||
                        alertEnabled != cur.alertEnabled || strcmp(url, cur.alertUrl) != 0;
 
   portENTER_CRITICAL(&sharedMux);
@@ -372,6 +421,10 @@ void applyConfig(JsonVariantConst body) {
   shared.telemetryMs = telemetryMs;
   shared.logMs = logMs;
   shared.turnPct = turnPct;
+  shared.rampStep = rampStep;
+  shared.rampMs = rampMs;
+  shared.brakePct = brakePct;
+  shared.coastMs = coastMs;
   shared.alertEnabled = alertEnabled;
   memcpy(shared.alertUrl, url, sizeof(url));
   if (epoch) shared.pendingEpoch = epoch;
@@ -379,9 +432,11 @@ void applyConfig(JsonVariantConst body) {
 
   if (changed) {
     saveConfig();
-    Serial.printf("[cfg] threshold=%.1f telemetry=%lu log=%lu turn=%d alert=%d\n", threshold,
-                  static_cast<unsigned long>(telemetryMs),
-                  static_cast<unsigned long>(logMs), turnPct, alertEnabled ? 1 : 0);
+    Serial.printf("[cfg] threshold=%.1f telemetry=%lu log=%lu turn=%d rStep=%d rMs=%lu brk=%d coast=%lu alert=%d\n",
+                  threshold, static_cast<unsigned long>(telemetryMs),
+                  static_cast<unsigned long>(logMs), turnPct, rampStep,
+                  static_cast<unsigned long>(rampMs), brakePct,
+                  static_cast<unsigned long>(coastMs), alertEnabled ? 1 : 0);
   }
 }
 
@@ -404,6 +459,11 @@ String statusJson() {
   doc["throttle"] = state.throttle;
   doc["steer"] = state.steer;
   doc["turnPct"] = state.turnPct;
+  doc["rampStep"] = state.rampStep;
+  doc["rampMs"] = state.rampMs;
+  doc["brakePct"] = state.brakePct;
+  doc["coastMs"] = state.coastMs;
+  doc["coasting"] = state.coastUntil != 0;
   doc["move"] = state.move;
   doc["pan"] = state.pan;
   doc["tilt"] = state.tilt;
@@ -422,12 +482,14 @@ String statusJson() {
 void handleCommand(JsonVariantConst body, bool probe = false, uint64_t rxUs = 0,
                    uint32_t parseUs = 0) {
   // Servo-only messages omit `move`, so they must not stop the motors as a side effect.
+  // `brake:true` is the STOP path: it skips the inertia glide and zeroes the target.
+  const bool hardStop = body["brake"] | false;
   if (!body["throttle"].isNull() || !body["steer"].isNull()) {
     const Shared cur = snapshot();
     applyDrive(body["throttle"] | cur.throttle, body["steer"] | cur.steer, probe, rxUs,
-               parseUs);
+               parseUs, hardStop);
   } else if (!body["move"].isNull() || !body["speed"].isNull()) {
-    applyCommand(body["move"] | "stop", body["speed"] | 60, probe, rxUs, parseUs);
+    applyCommand(body["move"] | "stop", body["speed"] | 60, probe, rxUs, parseUs, hardStop);
   }
   if (!body["pan"].isNull() || !body["tilt"].isNull()) {
     const Shared cur = snapshot();
@@ -569,6 +631,10 @@ void publishTelemetry() {
   doc["telemetryMs"] = s.telemetryMs;
   doc["logMs"] = s.logMs;
   doc["turnPct"] = s.turnPct;
+  doc["rampStep"] = s.rampStep;
+  doc["rampMs"] = s.rampMs;
+  doc["brakePct"] = s.brakePct;
+  doc["coastMs"] = s.coastMs;
   doc["alertUrl"] = s.alertUrl;
   doc["heap"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   doc["rssi"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
@@ -750,14 +816,32 @@ void serviceNetwork() {
 
 void ramp() {
   const uint32_t now = millis();
-  if (now - lastRampMs < RAMP_INTERVAL_MS) return;
+
+  int step;
+  int brake;
+  uint32_t interval;
+  portENTER_CRITICAL(&sharedMux);
+  step = shared.rampStep;
+  brake = shared.brakePct;
+  interval = shared.rampMs;
+  portEXIT_CRITICAL(&sharedMux);
+
+  if (now - lastRampMs < interval) return;
   lastRampMs = now;
 
   echo::Motors next;
   bool changed = false;
   portENTER_CRITICAL(&sharedMux);
-  next.left = echo::stepToward(shared.actual.left, shared.target.left, static_cast<int>(RAMP_STEP));
-  next.right = echo::stepToward(shared.actual.right, shared.target.right, static_cast<int>(RAMP_STEP));
+  if (shared.coastUntil != 0 && static_cast<int32_t>(now - shared.coastUntil) >= 0) {
+    shared.target = {0, 0};
+    shared.coastUntil = 0;
+    memcpy(shared.move, "stop", 5);
+    shared.dirty = true;
+  }
+  const int leftStep = echo::decelStep(shared.actual.left, shared.target.left, step, brake);
+  const int rightStep = echo::decelStep(shared.actual.right, shared.target.right, step, brake);
+  next.left = echo::stepToward(shared.actual.left, shared.target.left, leftStep);
+  next.right = echo::stepToward(shared.actual.right, shared.target.right, rightStep);
   if (next.left != shared.actual.left || next.right != shared.actual.right) {
     shared.actual = next;
     changed = true;
@@ -772,6 +856,7 @@ void safetyStop() {
   const bool moving = shared.target.left != 0 || shared.target.right != 0;
   if (moving && echo::commandExpired(millis(), shared.lastCommand, CMD_TIMEOUT_MS)) {
     shared.target = {0, 0};
+    shared.coastUntil = 0;  // fail-safe: no glide after a lost link
     memcpy(shared.move, "stop", 5);
     shared.dirty = true;  // act once: target is already zero on the next pass
   }

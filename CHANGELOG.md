@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.1 — 2026-11-27
+
+Controller cockpit, split throttle/steer, inertia glide and adjustable brake.
+
+### Added
+
+- Split drive deck: a left throttle half (maju/mundur) and a right steer half (kiri/kanan), side by side in landscape and portrait, with a centre STOP and per-axis reverse.
+- `brakePct` (0-100, default 60) and `coastMs` (0-800, default 150) in `echo/config`, NVS and telemetry. Releasing the throttle keeps the last speed for `coastMs`, then brakes at `brakePct` per ramp tick.
+- `"brake":true` on `echo/cmd` skips the glide, so the STOP button stops immediately.
+- Drive page HUD: object/ambient temperature, RTT, motor output bars, RTC, heap, loop gap, uptime and command count. Settings keeps configuration only.
+
+### Changed
+
+- Landscape layout compacts the header, HUD, stage bar and utility row so the two control halves fit without overlap.
+- The UI uses a dark cockpit theme with cyan throttle and amber steer accents.
+
+### Verified
+
+- `pio test -e native`: added brake-step assertions.
+- `tsc --noEmit`, `pnpm build`: passed.
+- 40/40 browser checks against the built UI: layout containment, hold/release, keepalive, reverse, diagonal keyboard, hard STOP, HUD updates, config publish and coast/brake on the device.
+- `pio run`: 1 391 491 B (44.2 % of the 3 MB partition). The final CSS build could not be re-flashed because `/dev/ttyUSB0` disappeared; the device still runs the previous UI build.
+
 ## 0.2.0 — 2026-11-22
 
 Sensors, servos, SD logging, threshold alerts; the embedded UI now speaks MQTT over WSS.

@@ -81,10 +81,10 @@ EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS val
 
 | Topic | Direction | Payload |
 | --- | --- | --- |
-| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}`; add `"pan":0-180` / `"tilt":0-180` for the servos. A message with only `pan`/`tilt` moves the servos and leaves the motors untouched. Set `"probe":true` on one-off measurements to receive a matching `echo/probe` message with microsecond phase timestamps |
-| `echo/state` | publish (retained) | state JSON (also served at `/api/status`), at most every 5 s plus immediately after a command |
-| `echo/telemetry` | publish (QoS 0) | `{tObj,tAmb,rtc,rtcOk,i2cOk,sdOk,logLines,alert,thresholdC,alertEnabled,pan,tilt,telemetryMs,logMs,alertUrl,heap,rssi,drops}` every `telemetryMs` (default 2000) |
-| `echo/config` | subscribe (QoS 1, retained) | `{thresholdC,telemetryMs,logMs,alertEnabled,alertUrl}` persisted to NVS; `{epoch}` sets the DS3231 clock and is published non-retained |
+| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}` or analog `{"throttle":-100..100,"steer":-100..100}`; add `"brake":true` to stop without the inertia glide. Add `"pan":0-180` / `"tilt":0-180` for the servos. A message with only `pan`/`tilt` moves the servos and leaves the motors untouched. Set `"probe":true` on one-off measurements to receive a matching `echo/probe` message with microsecond phase timestamps |
+| `echo/state` | publish (retained) | state JSON (also served at `/api/status`), including `turnPct`, `rampStep`, `rampMs`, `brakePct`, `coastMs` and `coasting`, at most every 5 s plus immediately after a command |
+| `echo/telemetry` | publish (QoS 0) | `{tObj,tAmb,rtc,rtcOk,i2cOk,sdOk,logLines,alert,thresholdC,alertEnabled,pan,tilt,telemetryMs,logMs,turnPct,rampStep,rampMs,brakePct,coastMs,alertUrl,heap,rssi,drops}` every `telemetryMs` (default 2000) |
+| `echo/config` | subscribe (QoS 1, retained) | `{thresholdC,telemetryMs,logMs,turnPct,rampStep,rampMs,brakePct,coastMs,alertEnabled,alertUrl}` persisted to NVS; `{epoch}` sets the DS3231 clock and is published non-retained |
 | `echo/alert` | publish (QoS 1) | `{device,temperature,ambient,threshold,rtc,uptimeMs}` once per upward threshold crossing (2 °C hysteresis) |
 | `echo/availability` | publish (retained, LWT) | `online` / `offline` |
 | `echo/probe` | publish (non-retained, diagnostic only) | `{cmdCount, rxUs, parseUs, applyUs, loopWaitUs, statusUs, pubUs, pubRet, loopGapUs, heap, rssi}`; published once per matched probe command, after the state |

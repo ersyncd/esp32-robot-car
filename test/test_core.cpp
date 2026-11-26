@@ -67,6 +67,31 @@ static void test_ramp_limits_step() {
   assert(stepToward(50, 50, 15) == 50);
 }
 
+static void test_brake_step() {
+  // Releasing the throttle brakes harder than the acceleration ramp.
+  assert(decelStep(80, 0, 25, 60) == 60);
+  assert(decelStep(-80, 0, 25, 60) == 60);
+  // Zero brake strength falls back to the normal ramp.
+  assert(decelStep(80, 0, 25, 0) == 25);
+  // Slowing to a smaller same-sign target also brakes.
+  assert(decelStep(100, 20, 25, 30) == 30);
+  // Reversing direction is braking.
+  assert(decelStep(20, -20, 25, 60) == 60);
+  // Speeding up keeps the acceleration step even with a strong brake setting.
+  assert(decelStep(20, 100, 25, 60) == 25);
+  assert(decelStep(0, 100, 25, 60) == 25);
+  // Out-of-range brake strength clamps.
+  assert(decelStep(100, 0, 25, 250) == 100);
+  assert(decelStep(100, 0, 25, -10) == 25);
+  assert(isBraking(50, 0));
+  assert(isBraking(50, 30));
+  assert(isBraking(-50, 0));
+  assert(isBraking(-30, 30));
+  assert(!isBraking(30, 50));
+  assert(!isBraking(0, 100));
+  assert(!isBraking(0, -100));
+}
+
 static void test_command_timeout() {
   assert(!commandExpired(1000, 900, 1500));
   assert(commandExpired(2400, 900, 1500));
@@ -110,6 +135,7 @@ int main() {
   test_mix_drive();
   test_speed_clamped();
   test_ramp_limits_step();
+  test_brake_step();
   test_command_timeout();
   test_servo_mapping();
   test_threshold_alarm();

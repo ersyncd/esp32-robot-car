@@ -57,6 +57,23 @@ inline int stepToward(int current, int target, int maxStep) {
   return target;
 }
 
+// True when the wheel is slowing down, stopping, or reversing direction.
+inline bool isBraking(int current, int target) {
+  if (current == 0) return false;
+  if (target == 0) return true;
+  if ((current > 0) != (target > 0)) return true;
+  const int now = current < 0 ? -current : current;
+  const int want = target < 0 ? -target : target;
+  return want < now;
+}
+
+// Slowing uses the brake strength; speeding up keeps the gentler acceleration step.
+// brakePct is percent per ramp tick; 0 leaves the normal ramp step in charge.
+inline int decelStep(int current, int target, int rampStep, int brakePct) {
+  const int brake = brakePct < 0 ? 0 : (brakePct > 100 ? 100 : brakePct);
+  return isBraking(current, target) && brake > rampStep ? brake : rampStep;
+}
+
 // Hold-to-drive: firmware stops the motors when no command arrived inside the window.
 inline bool commandExpired(uint32_t now, uint32_t lastCommand, uint32_t timeoutMs) {
   return (now - lastCommand) >= timeoutMs;

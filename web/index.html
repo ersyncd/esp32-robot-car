@@ -1,205 +1,246 @@
 <!doctype html>
-<html lang="en" class="h-full">
+<html lang="id" class="h-full">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#FFFFF0" />
+    <meta name="theme-color" content="#05080d" />
     <meta name="description" content="Echo rover controller" />
-    <title>Echo · Rover</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>🚙</text></svg>" />
+    <title>Echo · Rover Controller</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e7490'/><text x='16' y='23' text-anchor='middle' font-family='monospace' font-size='18' font-weight='700' fill='%2322d3ee'>E</text></svg>" />
   </head>
-  <body class="min-h-full bg-ivory font-body text-slate-800 antialiased select-none">
-    <div id="app" class="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-4 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
-
-      <header class="flex items-start justify-between gap-3 pt-2">
-        <div class="min-w-0">
-          <h1 class="font-hand text-4xl leading-none text-slate-900">Echo Rover</h1>
-          <p id="host" class="mt-1 truncate text-sm text-slate-500">connecting…</p>
+  <body class="min-h-full antialiased select-none">
+    <div id="app" class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">E</div>
+          <div class="brand-text">
+            <h1>ECHO<span>ROVER</span></h1>
+            <p id="host">menghubungkan…</p>
+          </div>
         </div>
-        <div class="flex shrink-0 items-center gap-2 rounded-full border-2 border-dashed border-slate-200 bg-white px-3 py-1.5 shadow-sm">
-          <span id="mqtt-dot" class="size-2.5 rounded-full bg-slate-300"></span>
-          <span id="mqtt-label" class="text-sm font-semibold text-slate-500">MQTT</span>
+        <div class="top-right">
+          <div class="chip">
+            <span id="mqtt-dot" class="status-dot"></span>
+            <span id="mqtt-label" class="chip-label">MQTT</span>
+          </div>
+          <div class="chip">
+            <b id="rssi">–</b><small>dBm</small>
+          </div>
+          <div class="chip chip-hz">
+            <b id="loop-hz">–</b><small>Hz</small>
+          </div>
+          <button id="fs" type="button" class="icon-btn" aria-label="Fullscreen">⛶</button>
         </div>
       </header>
 
-      <nav class="flex gap-2" aria-label="Views">
-        <button id="tab-drive" data-view="drive" class="tab-btn" aria-selected="true">Drive</button>
-        <button id="tab-settings" data-view="settings" class="tab-btn" aria-selected="false">Settings</button>
+      <nav class="tabs" aria-label="Views">
+        <button id="tab-drive" type="button" data-view="drive" class="tab-btn" aria-selected="true">DRIVE</button>
+        <button id="tab-settings" type="button" data-view="settings" class="tab-btn" aria-selected="false">SETUP</button>
       </nav>
 
-      <div id="alert-banner" class="hidden items-center justify-between gap-2 rounded-3xl border-2 border-blush bg-[#FFF5F5] px-4 py-3">
-        <span class="font-hand text-xl text-[#B91C1C]">Too hot!</span>
-        <span id="alert-text" class="text-sm font-semibold text-[#B91C1C]"></span>
+      <div id="alert-banner" class="alert-bar hidden" role="status">
+        <span class="alert-title">SUHU TINGGI</span>
+        <span id="alert-text" class="alert-text"></span>
       </div>
 
-      <main class="flex-1">
-        <section id="view-drive" class="flex flex-col gap-4">
-          <div class="card">
-            <div class="flex items-center justify-between">
-              <h2 class="font-hand text-3xl text-slate-900">Steering</h2>
-              <button id="fs" type="button" aria-label="Toggle fullscreen" class="btn-ghost px-3 py-1.5">⛶</button>
+      <main class="main">
+        <section id="view-drive" class="view">
+          <!-- Live telemetry: everything an operator needs while driving. -->
+          <div class="hud" aria-label="Telemetry">
+            <div class="hud-tile">
+              <span class="hud-label">OBJECT</span>
+              <div class="hud-value"><b id="t-obj">–</b><small id="t-amb">amb –</small></div>
             </div>
-
-            <div class="mt-2 flex justify-center">
-              <div id="stick" class="stick" role="application" aria-label="Drive stick">
-                <span class="hint hint-top">forward</span>
-                <span class="hint hint-bottom">back</span>
-                <span class="hint hint-left">left</span>
-                <span class="hint hint-right">right</span>
-                <div id="knob" class="knob"></div>
+            <div class="hud-tile">
+              <span class="hud-label">RTT</span>
+              <div class="hud-value"><b id="lat">–</b><small>ms</small></div>
+            </div>
+            <div class="hud-tile hud-motors">
+              <span class="hud-label">OUTPUT</span>
+              <div class="motor-row">
+                <span class="motor-side">L</span>
+                <span class="bar"><i id="bar-l"></i></span>
+                <b id="motor-l">0</b>
+              </div>
+              <div class="motor-row">
+                <span class="motor-side">R</span>
+                <span class="bar"><i id="bar-r"></i></span>
+                <b id="motor-r">0</b>
               </div>
             </div>
-
-            <div class="mt-4 grid grid-cols-2 gap-3">
-              <div class="readout">
-                <span class="stat-label">Throttle</span>
-                <span id="thr" class="stat-value">0</span>
-              </div>
-              <div class="readout">
-                <span class="stat-label">Steering</span>
-                <span id="steer" class="stat-value">0</span>
-              </div>
+            <div class="hud-tile">
+              <span class="hud-label">CLOCK</span>
+              <div class="hud-value"><b id="clock">–</b><small id="sd-state">no card</small></div>
             </div>
-          </div>
-
-          <div class="card">
-            <div class="flex items-center justify-between">
-              <label for="speed" class="font-hand text-2xl text-slate-900">Max speed</label>
-              <span id="speed-label" class="pill">60%</span>
+            <div class="hud-tile">
+              <span class="hud-label">SYSTEM</span>
+              <div class="hud-value"><b id="heap">–</b><small>kB</small></div>
+              <div class="hud-sub"><span id="drops">drops 0</span><span>gap <b id="loop">–</b> ms</span></div>
             </div>
-            <input id="speed" type="range" min="20" max="100" step="5" value="60" class="mt-3 w-full accent-crayon" />
-            <div class="mt-4 flex items-center gap-4">
-              <button id="stop" type="button" class="stop-btn">STOP</button>
-              <p class="text-sm text-slate-500">
-                Pan <span id="pan-mini" class="font-mono text-slate-700">90°</span><br />
-                Tilt <span id="tilt-mini" class="font-mono text-slate-700">90°</span>
-              </p>
+            <div class="hud-tile">
+              <span class="hud-label">UPTIME</span>
+              <div class="hud-value"><b id="uptime">–</b></div>
+              <div class="hud-sub"><span id="cmd-count">cmds 0</span></div>
             </div>
           </div>
 
-          <div class="card">
-            <h2 class="font-hand text-2xl text-slate-900">Right now</h2>
-            <div class="mt-3 grid grid-cols-3 gap-2 text-center">
-              <div>
-                <div id="motor-l" class="font-mono text-2xl font-semibold text-slate-800">0</div>
-                <div class="stat-label">left</div>
+          <div id="drive-top" class="stage-bar">
+            <div id="mode-switch" class="seg" role="tablist" aria-label="Control mode">
+              <button type="button" class="seg-btn" data-mode="split" aria-selected="true">SPLIT</button>
+              <button type="button" class="seg-btn" data-mode="stick" aria-selected="false">STICK</button>
+            </div>
+            <div id="coast-ind" class="coast-chip" title="Inertia glide active"><span></span>INERTIA</div>
+            <div class="axis-pair">
+              <span>THR <b id="thr-val">0</b></span>
+              <span>STR <b id="steer-val">0</b></span>
+            </div>
+          </div>
+
+          <!-- Split controller: left half is throttle (forward/back), right half is
+               steering (left/right). Hold a pad to drive, release to coast/brake. -->
+          <div id="split-pad" class="deck" role="group" aria-label="Split drive controls">
+            <div class="deck-half throttle">
+              <div class="deck-head"><span>THROTTLE</span><small>maju / mundur</small></div>
+              <div class="rocker vertical">
+                <button type="button" class="pad" data-hold="up" aria-label="Maju">
+                  <span class="pad-glyph">▲</span>
+                  <span class="pad-label" id="lbl-up">MAJU</span>
+                </button>
+                <button type="button" class="pad" data-hold="down" aria-label="Mundur">
+                  <span class="pad-glyph">▼</span>
+                  <span class="pad-label" id="lbl-down">MUNDUR</span>
+                </button>
               </div>
-              <div>
-                <div id="motor-r" class="font-mono text-2xl font-semibold text-slate-800">0</div>
-                <div class="stat-label">right</div>
+              <button id="rev-thr" type="button" class="rev-chip" aria-pressed="false">⇅ BALIK ARAH</button>
+            </div>
+
+            <div class="deck-center">
+              <button id="stop" type="button" aria-label="Stop">STOP</button>
+              <span class="center-note">HOLD<br />RELEASE</span>
+            </div>
+
+            <div class="deck-half steer">
+              <div class="deck-head"><span>STEER</span><small>kiri / kanan</small></div>
+              <div class="rocker horizontal">
+                <button type="button" class="pad" data-hold="left" aria-label="Kiri">
+                  <span class="pad-glyph">◀</span>
+                  <span class="pad-label" id="lbl-left">KIRI</span>
+                </button>
+                <button type="button" class="pad" data-hold="right" aria-label="Kanan">
+                  <span class="pad-glyph">▶</span>
+                  <span class="pad-label" id="lbl-right">KANAN</span>
+                </button>
               </div>
-              <div>
-                <div id="lat" class="font-mono text-2xl font-semibold text-slate-800">–</div>
-                <div class="stat-label">latency ms</div>
+              <button id="rev-steer" type="button" class="rev-chip" aria-pressed="false">⇆ BALIK ARAH</button>
+            </div>
+          </div>
+
+          <div id="stick-pad" class="stick-wrap hidden">
+            <div id="stick" class="stick" role="application" aria-label="Drive stick">
+              <span class="hint hint-top">MAJU</span>
+              <span class="hint hint-bottom">MUNDUR</span>
+              <span class="hint hint-left">KIRI</span>
+              <span class="hint hint-right">KANAN</span>
+              <div id="knob" class="knob"></div>
+            </div>
+            <div class="stick-readout">
+              <span>THR <b id="stick-thr">0</b></span>
+              <span>STR <b id="stick-steer">0</b></span>
+            </div>
+          </div>
+
+          <div class="utility">
+            <div class="utility-card">
+              <div class="utility-head"><span>MAX SPEED</span><b id="speed-label">60%</b></div>
+              <input id="speed" type="range" min="20" max="100" step="5" value="60" aria-label="Max speed" />
+            </div>
+            <div class="utility-card">
+              <div class="cam-grid">
+                <label class="cam-row" for="pan">
+                  <span>PAN</span><b id="pan-label">90°</b>
+                  <input id="pan" type="range" min="0" max="180" step="1" value="90" />
+                </label>
+                <label class="cam-row" for="tilt">
+                  <span>TILT</span><b id="tilt-label">90°</b>
+                  <input id="tilt" type="range" min="0" max="180" step="1" value="90" />
+                </label>
               </div>
             </div>
           </div>
         </section>
 
-        <section id="view-settings" class="hidden flex-col gap-4">
-          <div class="card">
-            <h2 class="font-hand text-2xl text-slate-900">Turning</h2>
-            <div class="mt-2 flex items-center justify-between">
-              <label for="cfg-turn" class="text-base font-semibold text-slate-600">Inner wheel speed</label>
-              <span id="cfg-turn-label" class="pill">60%</span>
-            </div>
-            <input id="cfg-turn" type="range" min="0" max="150" step="5" value="60" class="mt-2 w-full accent-crayon" />
-            <p class="mt-1 text-sm text-slate-500">
-              The outer wheel always keeps the throttle speed. 0% stops the inner wheel (pivot),
-              100% matches the outer, above 100% lets it outrun.
-            </p>
-          </div>
-
-          <div class="card">
-            <h2 class="font-hand text-2xl text-slate-900">Camera</h2>
-            <div class="mt-2 flex items-center justify-between">
-              <span class="text-base font-semibold text-slate-600">Pan</span>
-              <span id="pan-label" class="pill">90°</span>
-            </div>
-            <input id="pan" type="range" min="0" max="180" step="1" value="90" class="mt-2 w-full accent-crayon" />
-            <div class="mt-3 flex items-center justify-between">
-              <span class="text-base font-semibold text-slate-600">Tilt</span>
-              <span id="tilt-label" class="pill">90°</span>
-            </div>
-            <input id="tilt" type="range" min="0" max="180" step="1" value="90" class="mt-2 w-full accent-crayon" />
-          </div>
-
-          <div class="card">
-            <h2 class="font-hand text-2xl text-slate-900">Alerts &amp; logging</h2>
-            <label class="mt-2 flex items-center justify-between gap-2">
-              <span class="text-base font-semibold text-slate-600">Threshold °C</span>
-              <input id="cfg-threshold" type="number" min="0" max="200" step="0.5" value="50" class="field w-24 text-right" />
-            </label>
-            <label class="mt-3 flex items-center justify-between gap-2">
-              <span class="text-base font-semibold text-slate-600">Telemetry ms</span>
-              <input id="cfg-telemetry" type="number" min="250" step="250" value="2000" class="field w-24 text-right" />
-            </label>
-            <label class="mt-3 flex items-center justify-between gap-2">
-              <span class="text-base font-semibold text-slate-600">Log ms</span>
-              <input id="cfg-log" type="number" min="250" step="250" value="1000" class="field w-24 text-right" />
-            </label>
-            <label class="mt-3 flex items-center justify-between gap-2">
-              <span class="text-base font-semibold text-slate-600">Auto-upload alerts</span>
-              <input id="cfg-alert" type="checkbox" class="size-6 accent-grass" />
-            </label>
-            <label class="mt-3 flex flex-col gap-1">
-              <span class="text-base font-semibold text-slate-600">Alert endpoint</span>
-              <input id="cfg-url" type="url" spellcheck="false" class="field font-mono text-sm" />
-            </label>
-
-            <div class="mt-4 flex gap-2">
-              <button id="cfg-apply" type="button" class="btn-primary flex-1">Save</button>
-              <button id="cfg-clock" type="button" class="btn-ghost flex-1">Sync clock</button>
-            </div>
-          </div>
-
-          <div class="card">
-            <h2 class="font-hand text-2xl text-slate-900">Sensors</h2>
-            <div class="mt-3 grid grid-cols-2 gap-2">
-              <div class="readout">
-                <span class="stat-label">Object</span>
-                <span id="t-obj" class="stat-value">–</span>
+        <section id="view-settings" class="view hidden">
+          <div class="settings-grid">
+            <div class="panel">
+              <h2>Kecepatan belok</h2>
+              <div class="panel-row">
+                <label for="cfg-turn">Roda dalam</label>
+                <span id="cfg-turn-label" class="value-pill">60%</span>
               </div>
-              <div class="readout">
-                <span class="stat-label">Ambient</span>
-                <span id="t-amb" class="stat-value">–</span>
+              <input id="cfg-turn" type="range" min="0" max="200" step="5" value="60" />
+              <p>Roda luar mengikuti gas. Roda dalam memakai persentase ini saat steer penuh: 0% pivot di tempat, 100% sama dengan roda luar, di atas 100% roda dalam lebih cepat.</p>
+            </div>
+
+            <div class="panel">
+              <h2>Akselerasi</h2>
+              <label class="panel-row" for="cfg-rstep">
+                <span>Step per tick</span>
+                <input id="cfg-rstep" type="number" min="1" max="100" step="5" value="25" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-rms">
+                <span>Interval tick (ms)</span>
+                <input id="cfg-rms" type="number" min="5" max="200" step="5" value="15" class="field w-24 text-right" />
+              </label>
+              <p>25% per 15 ms mencapai penuh dalam sekitar 60 ms. Step kecil atau interval panjang membuat tarikan lebih halus.</p>
+            </div>
+
+            <div class="panel">
+              <h2>Inersia &amp; rem</h2>
+              <div class="panel-row">
+                <label for="cfg-coast">Glide setelah lepas</label>
+                <span id="cfg-coast-label" class="value-pill">150 ms</span>
               </div>
-              <div class="readout col-span-2">
-                <span class="stat-label">RTC clock</span>
-                <span id="clock" class="font-mono text-base font-semibold text-slate-700">–</span>
+              <input id="cfg-coast" type="range" min="0" max="800" step="10" value="150" />
+              <div class="panel-row mt-1">
+                <label for="cfg-brake">Kekuatan rem</label>
+                <span id="cfg-brake-label" class="value-pill">60%</span>
               </div>
-              <div class="readout col-span-2">
-                <span class="stat-label">SD log</span>
-                <span id="sd-state" class="font-mono text-base font-semibold text-slate-700">–</span>
-              </div>
+              <input id="cfg-brake" type="range" min="0" max="100" step="5" value="60" />
+              <p>Glide mempertahankan kecepatan terakhir selama waktu ini setelah gas dilepas, jadi rover masih meluncur. Rem lalu melawan inersia itu: makin besar, makin cepat berhenti. 0% memakai ramp akselerasi biasa.</p>
+            </div>
+
+            <div class="panel">
+              <h2>Alert &amp; logging</h2>
+              <label class="panel-row" for="cfg-threshold">
+                <span>Ambang °C</span>
+                <input id="cfg-threshold" type="number" min="0" max="200" step="0.5" value="50" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-telemetry">
+                <span>Telemetry ms</span>
+                <input id="cfg-telemetry" type="number" min="250" step="250" value="2000" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-log">
+                <span>Log ms</span>
+                <input id="cfg-log" type="number" min="250" step="250" value="1000" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-alert">
+                <span>Auto-upload alert</span>
+                <input id="cfg-alert" type="checkbox" class="check" />
+              </label>
+              <label class="panel-col" for="cfg-url">
+                <span>Alert endpoint</span>
+                <input id="cfg-url" type="url" spellcheck="false" class="field font-mono text-xs" />
+              </label>
             </div>
           </div>
 
-          <div class="card">
-            <h2 class="font-hand text-2xl text-slate-900">System</h2>
-            <div class="mt-3 grid grid-cols-3 gap-2 text-center">
-              <div>
-                <div id="loop" class="font-mono text-xl font-semibold text-slate-800">–</div>
-                <div class="stat-label">loop ms</div>
-              </div>
-              <div>
-                <div id="heap" class="font-mono text-xl font-semibold text-slate-800">–</div>
-                <div class="stat-label">heap kB</div>
-              </div>
-              <div>
-                <div id="rssi" class="font-mono text-xl font-semibold text-slate-800">–</div>
-                <div class="stat-label">dBm</div>
-              </div>
-            </div>
+          <div class="settings-actions">
+            <button id="cfg-apply" type="button" class="btn-primary">SIMPAN CONFIG</button>
+            <button id="cfg-clock" type="button" class="btn-ghost">SYNC CLOCK</button>
           </div>
+          <p class="settings-note">Halaman ini khusus konfigurasi device. Telemetri live ada di halaman Drive.</p>
         </section>
       </main>
-
-      <footer class="flex items-center justify-between text-sm text-slate-400">
-        <span id="uptime">uptime –</span>
-        <span id="drops">drops –</span>
-        <span id="cmd-count">cmds –</span>
-      </footer>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
