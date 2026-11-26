@@ -18,3 +18,6 @@ web/.pnpm-cache/
 include/svelteesp32.h
 .cache/
 tools/__pycache__/
+
+# SSL/TLS certificates (should be stored as environment variables in production)
+emqxsl-ca.crt
