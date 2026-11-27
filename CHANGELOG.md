@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.2.3 — 2026-11-27
+
+GRIP pulse scale corrected, a brake that really reverses the wheels, one table for every tuning
+value, a WiFi manager with setup-AP fallback, a thumb-first Drive layout and custom dialogs.
+
+### Fixed
+
+- **GRIP reached its mechanical stop at 30°.** 0.2.2 spread each joint over the full 500–2500 μs pulse span, which doubled GRIP's resolution to 28.57 μs/degree; 70° then asked for 2500 μs, roughly twice past the stop, and 30° already sat on it. GRIP now spreads 0–70° over 500–1300 μs (11.43 μs/degree), the scale the claw was calibrated on, and 70° lands where the claw actually closes.
+- A factory reset now republishes the defaults to the retained `echo/config` with `retain=true`. The broker's old copy used to be applied straight back on the next connect.
+- The WiFi scan no longer reports a driver failure as a finished sweep, announces its result on both the synchronous and asynchronous paths, and runs entirely on `loop()`'s task — a request arriving mid-poll used to be read as a result.
+
+### Added
+
+- **Real brake.** Releasing a pad runs `coastMs` of glide and then drives both wheels against their direction of travel for `brakeMs` at `brakePct` of the speed at release, through the same ramp as any other command so the direction never flips in one step. `brakeMs: 0` restores the old glide-to-zero. `echo/state` reports `coasting` / `braking`.
+- **`struct Tuning`** — every debug and test value in one table, persisted to NVS, published on `echo/config`, echoed in `echo/state` and `echo/telemetry`, and edited from the Setup panel: `gripMaxDeg`, the four pulse endpoints, `armStepDeg`/`gripStepDeg`, `jointTickMs`, `armInterpMs`/`gripInterpMs`, `keepaliveMs`, `cmdTimeoutMs`, `brakeMs`, `staRebootSec`, `apSsid`/`apPass`.
+- **WiFi manager.** A "Jaringan" button on Drive opens a sweep list with RSSI, a password field, REBOOT and RESET, each behind a blocking confirm. `echo/cmd {"wifiScan":true}` puts the same sweep on the retained `echo/wifi` for the Vercel dashboard, and `echo/config {wifiSsid,wifiPass}` moves the rover from anywhere. `/api/wifi/scan`, `/api/wifi/status`, `/api/wifi`, `/api/reboot` and `/api/reset` do the same on the LAN.
+- **Setup AP fallback.** If the station does not come up within ~10 s of boot, `setup()` raises `softAP(apSsid, apPass)` (default `echo-setup`) and the UI opens on the WiFi manager with the Drive controls hidden. The AP carries no control path. A station that drops later is retried every 5 s and, past `staRebootSec`, restarts into that boot path.
+- **Per-joint step and interpolation.** One press adds `armStepDeg` / `gripStepDeg` every `jointTickMs`; with `armInterpMs` / `gripInterpMs` above zero the step walks 1-2-3-4-5 instead of jumping, so the rise speed is set per joint.
+- **Custom dialogs.** `toast()` for non-blocking confirmations that fade after a few seconds, `confirmDialog()` for blocking yes/no (REBOOT, RESET — RESET also requires the word typed). No browser `alert`/`confirm`/`prompt` remains.
+
+### Changed
+
+- The Drive page is a landscape cockpit: HUD on top, MAX SPEED and round ARM/GRIP pads in the middle, throttle/steer deck pinned to the bottom. ARM and GRIP are 52 px circles for thumb use.
+- STICK mode is gone; split throttle/steer is the only drive mode. The STOP button is gone — releasing a pad stops, and the brake sequence does the rest.
+- Every live readout stays on Drive; Setup holds configuration only.
+
+### Verified
+
+- `pio test -e native`: `echo_core: all assertions passed`, including the new `brakeTargetFor` and joint pulse/clamp cases.
+- `pio run` / `pio run -t upload`: 1 410 779 B (44.8 % of 3 MB), RAM 16.1 %.
+- On hardware over MQTT (single-threaded paho): `echo/cmd {"wifiScan":true}` → `echo/wifi` with 7 networks, `scanFailed:false`; a config save appeared in `echo/state` 194 ms later; `echo/config {"reset":true}` took the device offline at 3.5 s and back at 5.8 s with `uptimeMs` 5000 and every value at its default; `loopMaxGapMs` 20 ms and `drops` 0 over a 45 s run afterwards.
+
 ## 0.2.2 — 2026-11-27
 
 ARM and GRIP buttons with locked travel ranges and a configurable step.
