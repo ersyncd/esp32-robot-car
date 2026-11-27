@@ -25,8 +25,9 @@ interface StateMsg {
   coastMs: number;
   coasting?: boolean;
   move: Move;
-  pan: number;
-  tilt: number;
+  arm: number;
+  grip: number;
+  servoStep: number;
   sdOk: boolean;
   i2cOk: boolean;
   logLines: number;
@@ -43,8 +44,9 @@ interface Telemetry {
   alert: boolean;
   thresholdC: number;
   alertEnabled: boolean;
-  pan: number;
-  tilt: number;
+  arm: number;
+  grip: number;
+  servoStep: number;
   telemetryMs: number;
   logMs: number;
   turnPct: number;
@@ -102,10 +104,8 @@ const els = {
   knob: $('knob'),
   stickThr: $('stick-thr'),
   stickSteer: $('stick-steer'),
-  pan: $<HTMLInputElement>('pan'),
-  panLabel: $('pan-label'),
-  tilt: $<HTMLInputElement>('tilt'),
-  tiltLabel: $('tilt-label'),
+  armLabel: $('arm-label'),
+  gripLabel: $('grip-label'),
   tObj: $('t-obj'),
   tAmb: $('t-amb'),
   clock: $('clock'),
@@ -122,6 +122,7 @@ const els = {
   cfgTurnLabel: $('cfg-turn-label'),
   cfgRStep: $<HTMLInputElement>('cfg-rstep'),
   cfgRms: $<HTMLInputElement>('cfg-rms'),
+  cfgServoStep: $<HTMLInputElement>('cfg-servo-step'),
   cfgCoast: $<HTMLInputElement>('cfg-coast'),
   cfgCoastLabel: $('cfg-coast-label'),
   cfgBrake: $<HTMLInputElement>('cfg-brake'),
@@ -168,7 +169,6 @@ let connected = false;
 
 const latencies: number[] = [];
 let pendingCmdAt: number | null = null;
-let servoTimer: number | undefined;
 let configLockUntil = 0;
 let alertUntil = 0;
 
@@ -522,6 +522,7 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const
 function stopAll() {
   if (mode === 'stick') endStick(false);
   clearHeld();
+  stopJointHold();
   syncKeepalive();
   // brake:true skips the inertia glide; STOP is a hard stop.
   publishCmd({ throttle: 0, steer: 0, brake: true });
@@ -650,6 +651,7 @@ function applyTelemetry(t: Telemetry) {
   seedInput(els.cfgLog, String(t.logMs));
   seedInput(els.cfgRStep, String(t.rampStep));
   seedInput(els.cfgRms, String(t.rampMs));
+  seedInput(els.cfgServoStep, String(t.servoStep));
   seedInput(els.cfgUrl, t.alertUrl);
   if (document.activeElement !== els.cfgAlert) els.cfgAlert.checked = t.alertEnabled;
 
@@ -685,31 +687,98 @@ function applyState(s: StateMsg) {
   els.cmdCount.textContent = `cmds ${s.cmdCount}`;
   els.coastInd.classList.toggle('on', !!s.coasting);
 
-  if (document.activeElement !== els.pan) {
-    els.pan.value = String(s.pan);
-    els.panLabel.textContent = `${s.pan}°`;
-  }
-  if (document.activeElement !== els.tilt) {
-    els.tilt.value = String(s.tilt);
-    els.tiltLabel.textContent = `${s.tilt}°`;
+  // A hold is stepping locally; a state echo that arrives mid-hold is older than
+  // the value the operator is producing, so it must not fight the buttons.
+  if (!jointHold && Number.isFinite(s.arm) && Number.isFinite(s.grip)) {
+    arm = s.arm;
+    grip = s.grip;
+    paintJoint('arm');
+    paintJoint('grip');
+    paintJointButtons();
   }
 }
 
-// ---- servos ----------------------------------------------------------------
+// ---- arm & grip ------------------------------------------------------------
+// Both joints are momentary buttons: one tap is one step, holding repeats. The
+// step size is a device setting, so it survives a reload and a different phone.
 
-for (const [input, label] of [
-  [els.pan, els.panLabel],
-  [els.tilt, els.tiltLabel],
-] as const) {
-  input.addEventListener('input', () => {
-    label.textContent = `${input.value}°`;
-    // Throttle: the firmware ramps servos anyway, so a burst of messages adds nothing.
-    if (servoTimer !== undefined) return;
-    servoTimer = window.setTimeout(() => {
-      servoTimer = undefined;
-      publishCmd({ pan: Number(els.pan.value), tilt: Number(els.tilt.value) });
-    }, 80);
+type Joint = 'arm' | 'grip';
+
+const JOINT_REPEAT_MS = 50;
+// Locked travel, mirrored by the firmware clamps: ARM 0 (down) .. 180 (up),
+// GRIP 0 (open) .. 70 (closed).
+const JOINT_MAX: Record<Joint, number> = { arm: 180, grip: 70 };
+
+let arm = 90;
+let grip = 0;
+let jointHold: { joint: Joint; dir: number; token: string } | null = null;
+let jointTimer: number | undefined;
+
+const jointBtns = [...document.querySelectorAll<HTMLButtonElement>('.joint-btn')];
+const jointValue = (joint: Joint) => (joint === 'arm' ? arm : grip);
+
+function paintJoint(joint: Joint) {
+  const label = joint === 'arm' ? els.armLabel : els.gripLabel;
+  label.textContent = `${jointValue(joint)}°`;
+}
+
+// A direction with no travel left gets dimmed, so a dead button is obvious.
+function paintJointButtons() {
+  for (const btn of jointBtns) {
+    const joint = btn.dataset.joint as Joint;
+    const value = jointValue(joint);
+    btn.classList.toggle('at-limit', Number(btn.dataset.step) > 0 ? value >= JOINT_MAX[joint] : value <= 0);
+  }
+}
+
+function servoStepSize(): number {
+  const step = Number(els.cfgServoStep.value);
+  return Number.isFinite(step) && step >= 1 ? Math.min(45, Math.round(step)) : 5;
+}
+
+function stepJoint(joint: Joint, dir: number) {
+  const next = Math.max(0, Math.min(JOINT_MAX[joint], jointValue(joint) + dir * servoStepSize()));
+  if (next === jointValue(joint)) return;
+  if (joint === 'arm') arm = next;
+  else grip = next;
+  paintJoint(joint);
+  paintJointButtons();
+  // An arm/grip-only message leaves the motors untouched on the device.
+  publishCmd({ [joint]: next });
+}
+
+function stopJointHold(token?: string) {
+  if (token !== undefined && jointHold?.token !== token) return;
+  window.clearInterval(jointTimer);
+  jointTimer = undefined;
+  jointHold = null;
+  for (const btn of jointBtns) btn.classList.remove('held');
+}
+
+for (const btn of jointBtns) {
+  const joint = btn.dataset.joint as Joint;
+  const dir = Number(btn.dataset.step);
+
+  btn.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    try {
+      btn.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic pointers have no capture target; hold/release still work.
+    }
+    // Only one joint moves at a time: a second finger takes over the hold.
+    stopJointHold();
+    jointHold = { joint, dir, token: `p${event.pointerId}` };
+    btn.classList.add('held');
+    stepJoint(joint, dir);
+    jointTimer = window.setInterval(() => stepJoint(joint, dir), JOINT_REPEAT_MS);
   });
+
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+    btn.addEventListener(type, (event) => stopJointHold(`p${event.pointerId}`));
+  }
+
+  btn.addEventListener('contextmenu', (event) => event.preventDefault());
 }
 
 // ---- config ----------------------------------------------------------------
@@ -735,6 +804,7 @@ els.cfgApply.addEventListener('click', () => {
     turnPct: Number(els.cfgTurn.value),
     rampStep: Number(els.cfgRStep.value),
     rampMs: Number(els.cfgRms.value),
+    servoStep: Number(els.cfgServoStep.value),
     coastMs: Number(els.cfgCoast.value),
     brakePct: Number(els.cfgBrake.value),
     alertEnabled: els.cfgAlert.checked,
@@ -779,6 +849,22 @@ document.addEventListener('fullscreenchange', async () => {
 window.addEventListener('blur', stopAll);
 window.addEventListener('pagehide', stopAll);
 
+// ---- touch UX --------------------------------------------------------------
+// A long press on a pad used to raise the browser's own menu and to start
+// selecting the button label. Neither belongs on a controller, so both are
+// suppressed. Text fields keep their menu, because paste still matters there.
+
+document.addEventListener('contextmenu', (event) => {
+  const target = event.target as HTMLElement | null;
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+    return;
+  }
+  event.preventDefault();
+});
+
+// Two quick taps on the same pad must be two taps, not a zoom gesture.
+document.addEventListener('dblclick', (event) => event.preventDefault());
+
 // ---- init ------------------------------------------------------------------
 
 const savedSpeed = store.get('echo-speed');
@@ -787,5 +873,8 @@ els.speedLabel.textContent = `${els.speed.value}%`;
 els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
 els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
 renderAxes();
+paintJoint('arm');
+paintJoint('grip');
+paintJointButtons();
 paintMode();
 connectMqtt();

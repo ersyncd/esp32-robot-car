@@ -79,11 +79,24 @@ inline bool commandExpired(uint32_t now, uint32_t lastCommand, uint32_t timeoutM
   return (now - lastCommand) >= timeoutMs;
 }
 
-// Servos: MG995 accepts 500-2500 us, 1500 us is centre.
-inline int clampAngle(int deg) { return deg < 0 ? 0 : (deg > 180 ? 180 : deg); }
+// The two servo joints. MG995 accepts 500-2500 us. ARM sweeps 0 (down) to 180
+// (up). GRIP runs 0 (open) to 70 (closed): 70 is the mechanical stop, so the
+// value is locked there and a bad command cannot drive it past its travel.
+constexpr int ARM_MAX_DEG = 180;
+constexpr int GRIP_MAX_DEG = 70;
+
+inline int clampArm(int deg) { return deg < 0 ? 0 : (deg > ARM_MAX_DEG ? ARM_MAX_DEG : deg); }
+inline int clampGrip(int deg) { return deg < 0 ? 0 : (deg > GRIP_MAX_DEG ? GRIP_MAX_DEG : deg); }
+
+// Each joint spreads its own value range over the full pulse span, so the 0-70
+// grip keeps the same mechanical resolution as the 0-180 arm.
+inline int servoPulseUsSpan(int deg, int maxDeg, int minUs = 500, int maxUs = 2500) {
+  const int clamped = deg < 0 ? 0 : (deg > maxDeg ? maxDeg : deg);
+  return minUs + (clamped * (maxUs - minUs)) / maxDeg;
+}
 
 inline int servoPulseUs(int deg, int minUs = 500, int maxUs = 2500) {
-  return minUs + (clampAngle(deg) * (maxUs - minUs)) / 180;
+  return servoPulseUsSpan(deg, ARM_MAX_DEG, minUs, maxUs);
 }
 
 // Duty for an LEDC channel at 50 Hz (20 ms period). Default maxDuty is 16-bit.

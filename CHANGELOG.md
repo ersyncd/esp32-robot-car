@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.2 — 2026-11-27
+
+ARM and GRIP buttons with locked travel ranges and a configurable step.
+
+### Changed
+
+- `pan`/`tilt` are now `arm`/`grip` everywhere: firmware fields, `echo/cmd`, `echo/state`, `echo/telemetry`, `/api/status` and the SD log header (`ms,iso8601,tObj,tAmb,move,speed,arm,grip,alert`).
+- The two Drive-page sliders are buttons: ARM UP / ARM DOWN and GRIP OPEN / GRIP CLOSE. A tap is one step, holding repeats every 50 ms.
+
+### Added
+
+- `servoStep` (1-45°, default 5) in `echo/config`, NVS and telemetry: how many degrees one click or one hold tick adds.
+- Locked travel: ARM 0-180 (0 down, 180 up) and GRIP 0-70 (0 open, 70 close, 70 is the mechanical stop), clamped in firmware and mirrored by the buttons.
+
+### Fixed
+
+- A long press no longer raises the browser context menu over a pad, and the iOS long-press callout is suppressed, so holding a button cannot select its label.
+- A double tap on a button no longer triggers the browser zoom gesture.
+
+### Verified
+
+- `pio test -e native`: arm/grip clamp and grip pulse-span assertions added; the binary prints `echo_core: all assertions passed`.
+- `pio run`: 1 393 739 B (44.3 % of the 3 MB partition), RAM 16.0 %.
+
 ## 0.2.1 — 2026-11-27
 
 Controller cockpit, split throttle/steer, inertia glide and adjustable brake.

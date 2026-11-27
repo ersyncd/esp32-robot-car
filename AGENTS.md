@@ -50,9 +50,10 @@ Use `pnpm` in `web/`. pnpm 12 reads its settings from `web/pnpm-workspace.yaml`;
 - `attachMqtt()` starts the client exactly once; the library auto-reconnects. Calling `connect()` repeatedly re-registers event handlers.
 - Shared state between the HTTP task, the MQTT task and `loop()` is guarded by `sharedMux` (`portENTER_CRITICAL`). Keep critical sections free of I/O and logging.
 - The generated header defines a weak `SVELTEESP32_onFileServed` in the same translation unit, so defining it again in `main.cpp` is a duplicate-symbol error.
-- Pin map is fixed. Motors: `IN1=27, IN2=26, IN3=25, IN4=33, ENA=14, ENB=12`. I2C: `SDA=21, SCL=22` (MLX90614 `0x5A`, DS3231 `0x68`, shared bus). microSD: `SCK=18, MISO=19, MOSI=23, CS=5`. Servos: pan `16`, tilt `17`.
+- Pin map is fixed. Motors: `IN1=27, IN2=26, IN3=25, IN4=33, ENA=14, ENB=12`. I2C: `SDA=21, SCL=22` (MLX90614 `0x5A`, DS3231 `0x68`, shared bus). microSD: `SCK=18, MISO=19, MOSI=23, CS=5`. Servos: ARM `16`, GRIP `17`.
 - Blocking I/O — SD appends and the TLS `PATCH` — runs in the `echo-worker` FreeRTOS task. `loop()` only enqueues onto the 8-slot queue; dropping a job when it is full is intended, and the drop count is published in `echo/telemetry`.
 - Servo PWM uses the core LEDC at 50 Hz / 16-bit on its own timer; the motors stay at 20 kHz. Confirm the two frequencies coexist on hardware before trusting the servo output.
+- ARM travels 0 (down) to 180 (up); GRIP travels 0 (open) to 70 (closed) and 70 is the mechanical stop. Both ranges are locked by `clampArm`/`clampGrip` and each joint maps its own range across the full 500-2500 us span. `servoStep` is the dashboard's per-tick step in degrees; the UI steps, the device only clamps.
 - Sensor and SD failures are non-fatal: set `i2cOk`/`sdOk` false and keep driving. Never block the loop waiting for a card or a sensor.
 - The threshold upload uses `WiFiClientSecure::setInsecure()` because the Firebase chain rotates. Do not copy that pattern for anything carrying credentials.
 - `src/echo_core.h` must stay free of Arduino headers so the native test can compile it.

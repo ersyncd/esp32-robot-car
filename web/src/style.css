@@ -44,6 +44,13 @@ body {
 * {
   -webkit-user-select: none;
   user-select: none;
+  /* Stops the iOS long-press callout over a held pad. */
+  -webkit-touch-callout: none;
+}
+
+/* Manipulation keeps scrolling alive while dropping the double-tap zoom delay. */
+button {
+  touch-action: manipulation;
 }
 
 input,
@@ -794,27 +801,73 @@ textarea {
   font-size: 10px;
 }
 
-.cam-grid {
+/* ---- arm & grip --------------------------------------------------------- */
+
+.servo-card {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 
-.cam-row {
-  display: grid;
-  grid-template-columns: 26px 1fr;
+.joint-head {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
   color: var(--dim);
   font-family: var(--font-mono);
   font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
 }
 
-.cam-row b {
-  color: var(--muted);
-  font-size: 8px;
-  font-weight: 600;
-  text-align: right;
+.joint-head b {
+  color: var(--thr);
+  font-size: 10px;
+  letter-spacing: 0;
+}
+
+.joint-row {
+  display: flex;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.joint-btn {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 2px;
+  border: 1px solid #243448;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #131d29, #0a1119);
+  color: #c8d6e6;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  touch-action: none;
+  transition: background-color 70ms ease, color 70ms ease, border-color 70ms ease,
+    opacity 70ms ease;
+}
+
+.joint-btn.held {
+  border-color: var(--thr);
+  background: var(--thr);
+  color: #041119;
+  box-shadow: 0 0 0 1px var(--thr), 0 0 18px var(--thr-soft);
+}
+
+.joint-btn.at-limit {
+  opacity: 0.42;
+}
+
+.joint-glyph {
+  font-size: 11px;
+  line-height: 1;
 }
 
 /* ---- range + fields ----------------------------------------------------- */
@@ -1100,25 +1153,21 @@ input[type='range']::-moz-range-thumb {
     font-size: 7px;
   }
 
-  .cam-grid {
-    flex-direction: row;
-    gap: 8px;
+  .servo-card {
+    gap: 3px;
   }
 
-  .cam-row {
-    flex: 1;
-    grid-template-columns: 22px 26px minmax(0, 1fr);
-    gap: 4px;
+  .joint-row {
+    margin-top: 2px;
+  }
+
+  .joint-btn {
+    min-height: 24px;
+    font-size: 8px;
   }
 
   .utility input[type='range'] {
     height: 15px;
-  }
-
-  .cam-row input[type='range']::-webkit-slider-thumb {
-    width: 12px;
-    height: 12px;
-    margin-top: -4.5px;
   }
 
   .stick {

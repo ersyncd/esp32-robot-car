@@ -100,14 +100,24 @@ static void test_command_timeout() {
 }
 
 static void test_servo_mapping() {
-  assert(clampAngle(-20) == 0);
-  assert(clampAngle(200) == 180);
-  assert(clampAngle(90) == 90);
+  // ARM travels 0 (down) to 180 (up).
+  assert(clampArm(-20) == 0);
+  assert(clampArm(200) == 180);
+  assert(clampArm(90) == 90);
   assert(servoPulseUs(0) == 500);
   assert(servoPulseUs(180) == 2500);
   assert(servoPulseUs(90) == 1500);
   // Out-of-range angles clamp before mapping.
   assert(servoPulseUs(999) == 2500);
+  // GRIP is locked to 0 (open) .. 70 (closed); 70 is the mechanical stop.
+  assert(clampGrip(-5) == 0);
+  assert(clampGrip(70) == 70);
+  assert(clampGrip(71) == 70);
+  assert(clampGrip(500) == 70);
+  assert(servoPulseUsSpan(0, GRIP_MAX_DEG) == 500);
+  assert(servoPulseUsSpan(70, GRIP_MAX_DEG) == 2500);
+  assert(servoPulseUsSpan(35, GRIP_MAX_DEG) == 1500);
+  assert(servoPulseUsSpan(999, GRIP_MAX_DEG) == 2500);
   // 1500 us of a 20 ms period is 7.5 % of a 16-bit range.
   assert(servoDuty(1500) == 4915);
   assert(servoDuty(0) == 0);

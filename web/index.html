@@ -154,16 +154,28 @@
               <div class="utility-head"><span>MAX SPEED</span><b id="speed-label">60%</b></div>
               <input id="speed" type="range" min="20" max="100" step="5" value="60" aria-label="Max speed" />
             </div>
-            <div class="utility-card">
-              <div class="cam-grid">
-                <label class="cam-row" for="pan">
-                  <span>PAN</span><b id="pan-label">90°</b>
-                  <input id="pan" type="range" min="0" max="180" step="1" value="90" />
-                </label>
-                <label class="cam-row" for="tilt">
-                  <span>TILT</span><b id="tilt-label">90°</b>
-                  <input id="tilt" type="range" min="0" max="180" step="1" value="90" />
-                </label>
+            <div class="utility-card servo-card">
+              <div class="joint">
+                <div class="joint-head"><span>ARM</span><b id="arm-label">90°</b></div>
+                <div class="joint-row">
+                  <button type="button" class="joint-btn" data-joint="arm" data-step="1" aria-label="Arm up">
+                    <span class="joint-glyph">▲</span>UP
+                  </button>
+                  <button type="button" class="joint-btn" data-joint="arm" data-step="-1" aria-label="Arm down">
+                    <span class="joint-glyph">▼</span>DOWN
+                  </button>
+                </div>
+              </div>
+              <div class="joint">
+                <div class="joint-head"><span>GRIP</span><b id="grip-label">0°</b></div>
+                <div class="joint-row">
+                  <button type="button" class="joint-btn" data-joint="grip" data-step="-1" aria-label="Grip open">
+                    <span class="joint-glyph">◁</span>OPEN
+                  </button>
+                  <button type="button" class="joint-btn" data-joint="grip" data-step="1" aria-label="Grip close">
+                    <span class="joint-glyph">▷</span>CLOSE
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -207,6 +219,15 @@
               </div>
               <input id="cfg-brake" type="range" min="0" max="100" step="5" value="60" />
               <p>Glide mempertahankan kecepatan terakhir selama waktu ini setelah gas dilepas, jadi rover masih meluncur. Rem lalu melawan inersia itu: makin besar, makin cepat berhenti. 0% memakai ramp akselerasi biasa.</p>
+            </div>
+
+            <div class="panel">
+              <h2>ARM &amp; GRIP</h2>
+              <label class="panel-row" for="cfg-servo-step">
+                <span>Langkah per tick (°)</span>
+                <input id="cfg-servo-step" type="number" min="1" max="45" step="1" value="5" class="field w-24 text-right" />
+              </label>
+              <p>Tombol ARM/GRIP di halaman Drive menambah sekian derajat setiap tick 50 ms selama ditahan, jadi satu klik pun bergerak satu langkah. ARM terkunci di 0–180 (0 turun, 180 naik) dan GRIP di 0–70 (0 buka, 70 tutup); firmware menolak nilai di luar rentang itu.</p>
             </div>
 
             <div class="panel">

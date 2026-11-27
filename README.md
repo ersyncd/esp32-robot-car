@@ -40,8 +40,10 @@ Remove the ENA/ENB jumpers on the L298N so the ESP32 drives the enable pins.
 | MLX90614 | SDA / SCL | 21 / 22 | I2C address `0x5A` |
 | DS3231 RTC | SDA / SCL | 21 / 22 | I2C address `0x68`, same bus as the MLX90614 |
 | microSD | SCK / MISO / MOSI / CS | 18 / 19 / 23 / 5 | ESP32 VSPI defaults; card powered from 3V3 |
-| MG995 pan | PWM | 16 | signal only |
-| MG995 tilt | PWM | 17 | signal only |
+| MG995 ARM | PWM | 16 | signal only; value 0 = turun, 180 = naik |
+| MG995 GRIP | PWM | 17 | signal only; value 0 = open, 70 = close, 70 is the mechanical stop |
+
+Each joint spreads its own value range over the full 500–2500 μs pulse span, so the 0–70 grip keeps the same resolution as the 0–180 arm. Both ranges are clamped in firmware: a command outside them is pinned to the limit, and nothing can drive the grip past 70.
 
 The servos share the LEDC peripheral with the motors but run at 50 Hz on their own timer, while the motor channels stay at 20 kHz. Power the two MG995s from an external 5–6 V supply and tie its ground to the ESP32 ground; do not run them from the board's 5 V pin.
 
@@ -62,6 +64,8 @@ pnpm build        # writes dist/, which the PlatformIO script embeds
 ```
 
 Mobile-first Tailwind CSS 4 markup, no UI framework. Hold a direction button to drive; releasing sends `stop`. The device also stops on its own if commands stop arriving (see below).
+
+ARM and GRIP are buttons, not sliders: ARM UP / ARM DOWN and GRIP OPEN / GRIP CLOSE. A tap moves one step, holding repeats every 50 ms, and the step size is the `servoStep` setting (1–45°, default 5) on the Setup page. Both the page and the firmware clamp to the locked travel: ARM 0–180 and GRIP 0–70.
 
 pnpm 12 reads its settings from `web/pnpm-workspace.yaml`; the lockfile pins exact versions, so the release-age gate is disabled there and esbuild's postinstall is allowed.
 
@@ -87,10 +91,10 @@ EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS val
 
 | Topic | Direction | Payload |
 | --- | --- | --- |
-| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}` or analog `{"throttle":-100..100,"steer":-100..100}`; add `"brake":true` to stop without the inertia glide. Add `"pan":0-180` / `"tilt":0-180` for the servos. A message with only `pan`/`tilt` moves the servos and leaves the motors untouched. Set `"probe":true` on one-off measurements to receive a matching `echo/probe` message with microsecond phase timestamps |
-| `echo/state` | publish (retained) | state JSON (also served at `/api/status`), including `turnPct`, `rampStep`, `rampMs`, `brakePct`, `coastMs` and `coasting`, at most every 5 s plus immediately after a command |
-| `echo/telemetry` | publish (QoS 0) | `{tObj,tAmb,rtc,rtcOk,i2cOk,sdOk,logLines,alert,thresholdC,alertEnabled,pan,tilt,telemetryMs,logMs,turnPct,rampStep,rampMs,brakePct,coastMs,alertUrl,heap,rssi,drops}` every `telemetryMs` (default 2000) |
-| `echo/config` | subscribe (QoS 1, retained) | `{thresholdC,telemetryMs,logMs,turnPct,rampStep,rampMs,brakePct,coastMs,alertEnabled,alertUrl}` persisted to NVS; `{epoch}` sets the DS3231 clock and is published non-retained |
+| `echo/cmd` | subscribe (QoS 1) | `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}` or analog `{"throttle":-100..100,"steer":-100..100}`; add `"brake":true` to stop without the inertia glide. Add `"arm":0-180` / `"grip":0-70` for the servos. A message with only `arm`/`grip` moves those joints and leaves the motors untouched. Set `"probe":true` on one-off measurements to receive a matching `echo/probe` message with microsecond phase timestamps |
+| `echo/state` | publish (retained) | state JSON (also served at `/api/status`), including `arm`, `grip`, `servoStep`, `turnPct`, `rampStep`, `rampMs`, `brakePct`, `coastMs` and `coasting`, at most every 5 s plus immediately after a command |
+| `echo/telemetry` | publish (QoS 0) | `{tObj,tAmb,rtc,rtcOk,i2cOk,sdOk,logLines,alert,thresholdC,alertEnabled,arm,grip,servoStep,telemetryMs,logMs,turnPct,rampStep,rampMs,brakePct,coastMs,alertUrl,heap,rssi,drops}` every `telemetryMs` (default 2000) |
+| `echo/config` | subscribe (QoS 1, retained) | `{thresholdC,telemetryMs,logMs,turnPct,rampStep,rampMs,brakePct,coastMs,servoStep,alertEnabled,alertUrl}` persisted to NVS; `{epoch}` sets the DS3231 clock and is published non-retained |
 | `echo/alert` | publish (QoS 1) | `{device,temperature,ambient,threshold,rtc,uptimeMs}` once per upward threshold crossing (2 °C hysteresis) |
 | `echo/availability` | publish (retained, LWT) | `online` / `offline` |
 | `echo/probe` | publish (non-retained, diagnostic only) | `{cmdCount, rxUs, parseUs, applyUs, loopWaitUs, statusUs, pubUs, pubRet, loopGapUs, heap, rssi}`; published once per matched probe command, after the state |
@@ -98,7 +102,7 @@ EMQX Serverless, `mqtts://z16bf613.ala.asia-southeast1.emqxsl.com:8883`, TLS val
 ### Sensors, logging and threshold alerts
 
 - **Sampling.** Object/ambient temperature and the RTC clock are read every `telemetryMs` (default 2 s) from `loop()`. A missing or failing sensor sets `i2cOk:false` and does not stop the rover.
-- **microSD.** Rows are appended to `/echo_log.csv` with the header `ms,iso8601,tObj,tAmb,move,speed,pan,tilt,alert`.
+- **microSD.** Rows are appended to `/echo_log.csv` with the header `ms,iso8601,tObj,tAmb,move,speed,arm,grip,alert`.
 - **Alert.** When the object temperature crosses `thresholdC` (default 50 °C) the device publishes `echo/alert` and `PATCH`es the JSON to `alertUrl` (default the `missions/team17.json` Firebase node). A 2 °C hysteresis stops it re-firing on sensor noise; `alertEnabled:false` suppresses both.
 - **Blocking I/O stays off the loop.** SD appends and the TLS `PATCH` run in a FreeRTOS worker task fed by an 8-slot queue. `loop()` only enqueues, so the motor ramp and the 1200 ms safety timeout keep their cadence. The worker skips the upload when free heap is below 60 kB.
 
