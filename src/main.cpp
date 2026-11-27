@@ -196,6 +196,9 @@ bool serverStarted = false;
 bool mdnsStarted = false;
 bool mqttStarted = false;
 
+// Resolved as <MDNS_HOST>.local, i.e. http://echo.local/ on the same LAN.
+constexpr char MDNS_HOST[] = "echo";
+
 bool credentialsSet() {
   return sizeof(ECHO_WIFI_SSID) > 1 && strcmp(ECHO_WIFI_SSID, "YOUR_WIFI_SSID") != 0;
 }
@@ -448,6 +451,7 @@ String statusJson() {
   doc["uptimeMs"] = now;
   doc["rssi"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
   doc["ip"] = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  doc["mdns"] = mdnsStarted ? String(MDNS_HOST) + ".local" : "";
   doc["mqtt"] = state.mqttConnected;
   doc["heap"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   doc["loopHz"] = loopPeriodUs ? 1000000.0f / loopPeriodUs : 0.0f;
@@ -746,8 +750,14 @@ void startServerOnce() {
   serverStarted = true;
 
   if (!mdnsStarted) {
-    mdnsStarted = MDNS.begin("echo");
-    if (mdnsStarted) MDNS.addService("http", "tcp", 80);
+    MDNS.setInstanceName("ECHO Rover");
+    mdnsStarted = MDNS.begin(MDNS_HOST);
+    if (mdnsStarted) {
+      MDNS.addService("http", "tcp", 80);
+      Serial.printf("[mdns] http://%s.local/\n", MDNS_HOST);
+    } else {
+      Serial.println("[mdns] responder start failed, retrying");
+    }
   }
 
   const String ip = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();

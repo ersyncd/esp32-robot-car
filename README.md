@@ -69,11 +69,17 @@ pnpm 12 reads its settings from `web/pnpm-workspace.yaml`; the lockfile pins exa
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/status` | telemetry: uptime, RSSI, IP, MQTT state, heap, loop rate, max loop gap, command count, motor outputs |
+| `GET` | `/api/status` | telemetry: uptime, RSSI, IP, mDNS name, MQTT state, heap, loop rate, max loop gap, command count, motor outputs |
 | `POST` | `/api/cmd` | diagnostic only, not a control path (see rule 1); `{"move":"fwd\|back\|left\|right\|stop","speed":0-100}`, replies with server-side handling time in µs |
 | `GET` | `/` and `/assets/*` | embedded UI, gzip + `ETag` (304 on revalidation) |
 
 `POST` to a static asset path returns `405`, and unknown paths fall through to `index.html`.
+
+### mDNS
+
+The device answers to **`echo.local`** (`http://echo.local/`), so the UI is reachable without looking up the DHCP address. The responder (`ESPmDNS`, mDNS instance `ECHO Rover`) is started once from `loop()` right after the HTTP server begins, and it also advertises `_http._tcp` on port 80. `mdnsStarted` is reset whenever `MDNS.begin()` fails, so the next loop pass retries. The active name is reported as `mdns` in `/api/status`.
+
+`.local` resolution needs a multicast-DNS client on the querying machine: it works out of the box on Linux with Avahi, on macOS/iOS, and on Android 12+. Windows needs Bonjour (installed with iTunes or the Bonjour SDK); without it, use the IP from `/api/status`.
 
 ## MQTT
 
