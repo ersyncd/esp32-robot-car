@@ -2,12 +2,44 @@ import './style.css';
 import mqtt from 'mqtt';
 
 type Move = 'fwd' | 'back' | 'left' | 'right' | 'stop';
-type Mode = 'split' | 'stick';
+type Joint = 'arm' | 'grip';
+type Dir = 'up' | 'down' | 'left' | 'right';
 
-interface StateMsg {
+interface TuningFields {
+  thresholdC: number;
+  telemetryMs: number;
+  logMs: number;
+  turnPct: number;
+  rampStep: number;
+  rampMs: number;
+  brakePct: number;
+  brakeMs: number;
+  coastMs: number;
+  armStepDeg: number;
+  gripStepDeg: number;
+  jointTickMs: number;
+  armInterpMs: number;
+  gripInterpMs: number;
+  keepaliveMs: number;
+  cmdTimeoutMs: number;
+  gripMaxDeg: number;
+  armMinUs: number;
+  armMaxUs: number;
+  gripMinUs: number;
+  gripMaxUs: number;
+  alertCooldownMs: number;
+  staRebootSec: number;
+  alertEnabled: boolean;
+  apSsid: string;
+  apPass: string;
+  alertUrl: string;
+}
+
+interface StateMsg extends TuningFields {
   uptimeMs: number;
   rssi: number;
   ip: string;
+  mdns: string;
   mqtt: boolean;
   heap: number;
   loopHz: number;
@@ -18,22 +50,23 @@ interface StateMsg {
   speed: number;
   throttle: number;
   steer: number;
-  turnPct: number;
-  rampStep: number;
-  rampMs: number;
-  brakePct: number;
-  coastMs: number;
   coasting?: boolean;
+  braking?: boolean;
   move: Move;
   arm: number;
   grip: number;
-  servoStep: number;
+  armPulse: number;
+  gripPulse: number;
   sdOk: boolean;
   i2cOk: boolean;
   logLines: number;
+  apMode: boolean;
+  staUp: boolean;
+  staSsid: string;
+  drops?: number;
 }
 
-interface Telemetry {
+interface Telemetry extends TuningFields {
   tObj: number | null;
   tAmb: number | null;
   rtc: string | null;
@@ -42,19 +75,6 @@ interface Telemetry {
   sdOk: boolean;
   logLines: number;
   alert: boolean;
-  thresholdC: number;
-  alertEnabled: boolean;
-  arm: number;
-  grip: number;
-  servoStep: number;
-  telemetryMs: number;
-  logMs: number;
-  turnPct: number;
-  rampStep: number;
-  rampMs: number;
-  brakePct: number;
-  coastMs: number;
-  alertUrl: string;
   heap: number;
   rssi: number;
   drops: number;
@@ -66,6 +86,26 @@ interface AlertMsg {
   threshold: number;
   rtc?: string;
   uptimeMs: number;
+}
+
+interface WifiNetwork {
+  ssid: string;
+  rssi: number;
+  secure: boolean;
+}
+
+interface WifiMsg {
+  apMode: boolean;
+  staUp: boolean;
+  staSsid: string;
+  apSsid: string;
+  apIp?: string;
+  ip: string;
+  rssi?: number;
+  scanning?: boolean;
+  scanFailed?: boolean;
+  mdns?: string;
+  networks?: WifiNetwork[];
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -87,11 +127,10 @@ const els = {
   barR: $('bar-r'),
   speed: $<HTMLInputElement>('speed'),
   speedLabel: $('speed-label'),
-  stop: $<HTMLButtonElement>('stop'),
   fs: $<HTMLButtonElement>('fs'),
   splitPad: $('split-pad'),
-  stickPad: $('stick-pad'),
   coastInd: $('coast-ind'),
+  brakeInd: $('brake-ind'),
   thrVal: $('thr-val'),
   steerVal: $('steer-val'),
   lblUp: $('lbl-up'),
@@ -100,10 +139,6 @@ const els = {
   lblRight: $('lbl-right'),
   revThr: $<HTMLButtonElement>('rev-thr'),
   revSteer: $<HTMLButtonElement>('rev-steer'),
-  stick: $('stick'),
-  knob: $('knob'),
-  stickThr: $('stick-thr'),
-  stickSteer: $('stick-steer'),
   armLabel: $('arm-label'),
   gripLabel: $('grip-label'),
   tObj: $('t-obj'),
@@ -113,24 +148,71 @@ const els = {
   uptime: $('uptime'),
   drops: $('drops'),
   cmdCount: $('cmd-count'),
-  cfgThreshold: $<HTMLInputElement>('cfg-threshold'),
-  cfgTelemetry: $<HTMLInputElement>('cfg-telemetry'),
-  cfgLog: $<HTMLInputElement>('cfg-log'),
-  cfgAlert: $<HTMLInputElement>('cfg-alert'),
-  cfgUrl: $<HTMLInputElement>('cfg-url'),
+  pulseRead: $('pulse-read'),
+  viewDrive: $('view-drive'),
+  viewSettings: $('view-settings'),
+
+  // Settings: tuning inputs, all of them persisted on the device.
   cfgTurn: $<HTMLInputElement>('cfg-turn'),
   cfgTurnLabel: $('cfg-turn-label'),
-  cfgRStep: $<HTMLInputElement>('cfg-rstep'),
+  cfgRstep: $<HTMLInputElement>('cfg-rstep'),
   cfgRms: $<HTMLInputElement>('cfg-rms'),
-  cfgServoStep: $<HTMLInputElement>('cfg-servo-step'),
   cfgCoast: $<HTMLInputElement>('cfg-coast'),
   cfgCoastLabel: $('cfg-coast-label'),
   cfgBrake: $<HTMLInputElement>('cfg-brake'),
   cfgBrakeLabel: $('cfg-brake-label'),
+  cfgBrakeMs: $<HTMLInputElement>('cfg-brakems'),
+  cfgArmStep: $<HTMLInputElement>('cfg-armstep'),
+  cfgGripStep: $<HTMLInputElement>('cfg-gripstep'),
+  cfgJTick: $<HTMLInputElement>('cfg-jtick'),
+  cfgAInterp: $<HTMLInputElement>('cfg-ainterp'),
+  cfgGInterp: $<HTMLInputElement>('cfg-ginterp'),
+  cfgGripMax: $<HTMLInputElement>('cfg-gripmax'),
+  cfgAMin: $<HTMLInputElement>('cfg-amin'),
+  cfgAMax: $<HTMLInputElement>('cfg-amax'),
+  cfgGMin: $<HTMLInputElement>('cfg-gmin'),
+  cfgGMax: $<HTMLInputElement>('cfg-gmax'),
+  cfgThreshold: $<HTMLInputElement>('cfg-threshold'),
+  cfgCool: $<HTMLInputElement>('cfg-cool'),
+  cfgTelemetry: $<HTMLInputElement>('cfg-telemetry'),
+  cfgLog: $<HTMLInputElement>('cfg-log'),
+  cfgAlert: $<HTMLInputElement>('cfg-alert'),
+  cfgUrl: $<HTMLInputElement>('cfg-url'),
+  cfgTimeout: $<HTMLInputElement>('cfg-timeout'),
+  cfgKeepalive: $<HTMLInputElement>('cfg-keepalive'),
+  cfgStaLost: $<HTMLInputElement>('cfg-stalost'),
+  cfgApSsid: $<HTMLInputElement>('cfg-apssid'),
+  cfgApPass: $<HTMLInputElement>('cfg-appass'),
   cfgApply: $<HTMLButtonElement>('cfg-apply'),
   cfgClock: $<HTMLButtonElement>('cfg-clock'),
-  viewDrive: $('view-drive'),
-  viewSettings: $('view-settings'),
+
+  // Network + system.
+  netBtn: $<HTMLButtonElement>('net-btn'),
+  sysNet: $('sys-net'),
+  sysOpen: $<HTMLButtonElement>('sys-open'),
+  sysReboot: $<HTMLButtonElement>('sys-reboot'),
+  sysReset: $<HTMLButtonElement>('sys-reset'),
+  wifiModal: $('wifi-modal'),
+  wifiClose: $<HTMLButtonElement>('wifi-close'),
+  wifiSta: $('wifi-sta'),
+  wifiAp: $('wifi-ap'),
+  wifiIp: $('wifi-ip'),
+  wifiScan: $<HTMLButtonElement>('wifi-scan'),
+  wifiNote: $('wifi-note'),
+  wifiList: $('wifi-list'),
+  wifiSsid: $<HTMLInputElement>('wifi-ssid'),
+  wifiPass: $<HTMLInputElement>('wifi-pass'),
+  wifiJoin: $<HTMLButtonElement>('wifi-join'),
+  wifiReboot: $<HTMLButtonElement>('wifi-reboot'),
+  wifiReset: $<HTMLButtonElement>('wifi-reset'),
+
+  dialog: $('dialog'),
+  dialogTitle: $('dialog-title'),
+  dialogBody: $('dialog-body'),
+  dialogInput: $<HTMLInputElement>('dialog-input'),
+  dialogOk: $<HTMLButtonElement>('dialog-ok'),
+  dialogCancel: $<HTMLButtonElement>('dialog-cancel'),
+  toasts: $('toasts'),
 };
 
 // Broker credentials are injected by vite.config.ts from Vercel env vars at build
@@ -144,6 +226,7 @@ const TOPIC_STATE = 'echo/state';
 const TOPIC_TELEMETRY = 'echo/telemetry';
 const TOPIC_CONFIG = 'echo/config';
 const TOPIC_ALERT = 'echo/alert';
+const TOPIC_WIFI = 'echo/wifi';
 
 // localStorage throws in some private-browsing modes; settings persistence is
 // a nicety, so a failure must not break the controller.
@@ -177,6 +260,14 @@ const roundtrip = (values: number[], p: number) =>
 
 const speedCap = () => Number(els.speed.value);
 
+function num(el: HTMLInputElement, fallback: number, min: number, max: number): number {
+  const value = Number(el.value);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
 function publishCmd(payload: Record<string, unknown>, measured = false) {
   if (!client || !connected) return;
   if (measured) pendingCmdAt = performance.now();
@@ -200,6 +291,88 @@ function noteLatency() {
   els.lat.title = `p50 ${p50.toFixed(0)} ms · p95 ${p95.toFixed(0)} ms`;
 }
 
+// ---- custom dialogs --------------------------------------------------------
+// No native alert/confirm/prompt: a toast for notices, a blocking card when the
+// answer has to come from a person.
+
+type ToastKind = 'info' | 'ok' | 'warn' | 'error';
+
+function toast(text: string, opts: { type?: ToastKind; ms?: number } = {}) {
+  const ms = opts.ms ?? 3200;
+  const el = document.createElement('div');
+  el.className = `toast ${opts.type ?? 'info'}`;
+  el.textContent = text;
+  const bar = document.createElement('div');
+  bar.className = 'toast-bar';
+  bar.style.animationDuration = `${ms}ms`;
+  el.append(bar);
+  els.toasts.append(el);
+
+  let done = false;
+  const dismiss = () => {
+    if (done) return;
+    done = true;
+    window.clearTimeout(timer);
+    el.classList.add('out');
+    window.setTimeout(() => el.remove(), 200);
+  };
+  const timer = window.setTimeout(dismiss, ms);
+  el.addEventListener('click', dismiss);
+}
+
+interface ConfirmOptions {
+  title: string;
+  body?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  requireText?: string;
+}
+
+let dialogResolve: ((answer: boolean) => void) | null = null;
+
+function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
+  return new Promise((resolve) => {
+    dialogResolve?.(false);
+    dialogResolve = resolve;
+
+    els.dialogTitle.textContent = opts.title;
+    els.dialogBody.textContent = opts.body ?? '';
+    els.dialogOk.textContent = opts.confirmLabel ?? 'YA';
+    els.dialogCancel.textContent = opts.cancelLabel ?? 'BATAL';
+    els.dialogOk.className = opts.danger ? 'btn-danger' : 'btn-primary';
+
+    const need = opts.requireText ?? '';
+    els.dialogInput.classList.toggle('hidden', !need);
+    els.dialogInput.value = '';
+    els.dialogInput.placeholder = need;
+    els.dialogOk.disabled = need.length > 0;
+    els.dialog.classList.remove('hidden');
+    if (need) els.dialogInput.focus();
+    else els.dialogCancel.focus();
+  });
+}
+
+function closeDialog(answer: boolean) {
+  if (dialogResolve === null) return;
+  els.dialog.classList.add('hidden');
+  const resolve = dialogResolve;
+  dialogResolve = null;
+  resolve(answer);
+}
+
+els.dialogOk.addEventListener('click', () => closeDialog(true));
+els.dialogCancel.addEventListener('click', () => closeDialog(false));
+els.dialog.addEventListener('pointerdown', (event) => {
+  if (event.target === els.dialog) closeDialog(false);
+});
+els.dialogInput.addEventListener('input', () => {
+  els.dialogOk.disabled = els.dialogInput.value.trim().toUpperCase() !== els.dialogInput.placeholder;
+});
+els.dialogInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !els.dialogOk.disabled) closeDialog(true);
+});
+
 function connectMqtt() {
   client = mqtt.connect(MQTT_BROKER, {
     username: MQTT_USER,
@@ -218,6 +391,8 @@ function connectMqtt() {
     client?.subscribe(TOPIC_STATE, { qos: 0 });
     client?.subscribe(TOPIC_TELEMETRY, { qos: 0 });
     client?.subscribe(TOPIC_ALERT, { qos: 1 });
+    // Retained, so the WiFi panel has data even before anyone opens it.
+    client?.subscribe(TOPIC_WIFI, { qos: 0 });
   });
 
   client.on('message', (topic, message) => {
@@ -234,6 +409,8 @@ function connectMqtt() {
       applyTelemetry(payload as Telemetry);
     } else if (topic === TOPIC_ALERT) {
       raiseBanner(payload as AlertMsg);
+    } else if (topic === TOPIC_WIFI) {
+      applyWifi(payload as WifiMsg);
     }
   });
 
@@ -272,19 +449,14 @@ for (const tab of document.querySelectorAll<HTMLButtonElement>('[data-view]')) {
 }
 
 // ---- drive state -----------------------------------------------------------
+// Two independent axes: throttle (forward/back) and steer (left/right). The
+// reverse toggles flip the sign on the way out, so the same pads can be remapped
+// without touching the firmware.
 
-// Split mode drives two independent axes: throttle (forward/back) and steer
-// (left/right). The reverse toggles flip the sign on the way out, so the same
-// pads can be remapped without touching the firmware.
-let mode: Mode = store.get('echo-mode') === 'stick' ? 'stick' : 'split';
 let revThr = store.get('echo-rev-thr') === '1';
 let revSteer = store.get('echo-rev-steer') === '1';
-type Dir = 'up' | 'down' | 'left' | 'right';
 
 let axes = { throttle: 0, steer: 0 };
-let stickVec = { dx: 0, dy: 0 };
-let stickDrive = { throttle: 0, steer: 0 };
-let stickPointer: number | null = null;
 let keepalive: number | undefined;
 
 // Every direction is a momentary button: hold to drive, release to stop. Tokens
@@ -334,6 +506,8 @@ function releaseDir(dir: Dir, token: string) {
   paintHeld();
   recomputeAxes();
   syncKeepalive();
+  // A plain stop, not brake:true -- the device glides through its inertia window
+  // and then drives the wheels backwards to actually stop them.
   if (!isActive()) publishCmd({ throttle: 0, steer: 0 });
 }
 
@@ -345,20 +519,15 @@ function clearHeld() {
 }
 
 function sendCurrent(measured = false) {
-  if (mode === 'split') {
-    publishCmd({ throttle: effThrottle(), steer: effSteer() }, measured);
-  } else {
-    publishCmd({ ...stickDrive }, measured);
-  }
+  publishCmd({ throttle: effThrottle(), steer: effSteer() }, measured);
 }
 
-const isActive = () =>
-  mode === 'split' ? effThrottle() !== 0 || effSteer() !== 0 : stickPointer !== null;
+const isActive = () => effThrottle() !== 0 || effSteer() !== 0;
 
 function syncKeepalive() {
   if (isActive()) {
     if (keepalive === undefined) {
-      keepalive = window.setInterval(() => sendCurrent(), 200);
+      keepalive = window.setInterval(() => sendCurrent(), num(els.cfgKeepalive, 200, 50, 1000));
     }
   } else {
     window.clearInterval(keepalive);
@@ -397,7 +566,7 @@ els.revThr.addEventListener('click', () => {
   revThr = !revThr;
   store.set('echo-rev-thr', revThr ? '1' : '0');
   renderAxes();
-  if (mode === 'split' && isActive()) sendCurrent(true);
+  if (isActive()) sendCurrent(true);
   navigator.vibrate?.(8);
 });
 
@@ -405,147 +574,25 @@ els.revSteer.addEventListener('click', () => {
   revSteer = !revSteer;
   store.set('echo-rev-steer', revSteer ? '1' : '0');
   renderAxes();
-  if (mode === 'split' && isActive()) sendCurrent(true);
+  if (isActive()) sendCurrent(true);
   navigator.vibrate?.(8);
 });
-
-// ---- mode switch -----------------------------------------------------------
-
-function paintMode() {
-  els.splitPad.classList.toggle('hidden', mode !== 'split');
-  els.stickPad.classList.toggle('hidden', mode !== 'stick');
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
-    btn.setAttribute('aria-selected', String(btn.dataset.mode === mode));
-  }
-}
-
-function setMode(next: Mode) {
-  if (next === mode) return;
-  if (mode === 'stick') {
-    endStick(false);
-  } else {
-    clearHeld();
-  }
-  mode = next;
-  store.set('echo-mode', next);
-  paintMode();
-  window.clearInterval(keepalive);
-  keepalive = undefined;
-  // Make sure the rover is stopped while the operator switches handles.
-  publishCmd({ throttle: 0, steer: 0, brake: true });
-  navigator.vibrate?.(8);
-}
-
-for (const btn of document.querySelectorAll<HTMLButtonElement>('.seg-btn')) {
-  btn.addEventListener('click', () => setMode(btn.dataset.mode as Mode));
-}
-
-// ---- joystick --------------------------------------------------------------
-// The stick is a vector: up/down is throttle, left/right is steering. The device
-// keeps the outer wheel at the throttle speed and scales the inner wheel by the
-// turnPct setting, so pushing sideways with no throttle spins in place.
-
-function paintKnob(dx: number, dy: number, radius: number) {
-  els.knob.style.transform = `translate(calc(-50% + ${dx * radius}px), calc(-50% + ${dy * radius}px))`;
-}
-
-function updateStick(event: PointerEvent) {
-  const rect = els.stick.getBoundingClientRect();
-  const radius = rect.width * 0.34;
-  let dx = (event.clientX - (rect.left + rect.width / 2)) / radius;
-  let dy = (event.clientY - (rect.top + rect.height / 2)) / radius;
-
-  const length = Math.hypot(dx, dy);
-  if (length > 1) {
-    dx /= length;
-    dy /= length;
-  }
-
-  if (Math.hypot(dx, dy) < 0.08) {
-    dx = 0;
-    dy = 0;
-  }
-
-  stickVec = { dx, dy };
-  paintKnob(dx, dy, radius);
-  stickDrive = {
-    throttle: Math.round(-dy * speedCap()),
-    steer: Math.round(dx * 100),
-  };
-  els.stickThr.textContent = String(stickDrive.throttle);
-  els.stickSteer.textContent = String(stickDrive.steer);
-}
-
-function startStick(event: PointerEvent) {
-  event.preventDefault();
-  stickPointer = event.pointerId;
-  els.stick.setPointerCapture(event.pointerId);
-  els.knob.classList.add('active');
-  updateStick(event);
-  sendCurrent(true);
-  syncKeepalive();
-}
-
-function endStick(send = true) {
-  if (stickPointer !== null) {
-    try {
-      els.stick.releasePointerCapture(stickPointer);
-    } catch {
-      // The pointer may already be gone (cancel, page hide).
-    }
-  }
-  stickPointer = null;
-  stickVec = { dx: 0, dy: 0 };
-  stickDrive = { throttle: 0, steer: 0 };
-  els.knob.classList.remove('active');
-  els.knob.style.transform = 'translate(-50%, -50%)';
-  els.stickThr.textContent = '0';
-  els.stickSteer.textContent = '0';
-  syncKeepalive();
-  if (send) publishCmd({ throttle: 0, steer: 0 });
-}
-
-els.stick.addEventListener('pointerdown', startStick);
-els.stick.addEventListener('pointermove', (event) => {
-  if (event.pointerId !== stickPointer) return;
-  event.preventDefault();
-  updateStick(event);
-});
-for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
-  els.stick.addEventListener(type, (event) => {
-    if (event.pointerId === stickPointer || type === 'lostpointercapture') endStick();
-  });
-}
 
 // ---- stop / speed ----------------------------------------------------------
+// There is no STOP button: releasing the pads stops the rover. This path exists
+// for blur, tab switches, page hide and Space, and it brakes hard on purpose.
 
 function stopAll() {
-  if (mode === 'stick') endStick(false);
   clearHeld();
   stopJointHold();
   syncKeepalive();
-  // brake:true skips the inertia glide; STOP is a hard stop.
   publishCmd({ throttle: 0, steer: 0, brake: true });
 }
-
-els.stop.addEventListener('pointerdown', (event) => {
-  event.preventDefault();
-  stopAll();
-});
 
 els.speed.addEventListener('input', () => {
   els.speedLabel.textContent = `${els.speed.value}%`;
   store.set('echo-speed', els.speed.value);
-  if (mode === 'split') {
-    recomputeAxes();
-  } else if (stickPointer !== null) {
-    stickDrive = {
-      throttle: Math.round(-stickVec.dy * speedCap()),
-      steer: Math.round(stickVec.dx * 100),
-    };
-    els.stickThr.textContent = String(stickDrive.throttle);
-    els.stickSteer.textContent = String(stickDrive.steer);
-  }
+  recomputeAxes();
   if (isActive()) sendCurrent();
 });
 
@@ -570,7 +617,7 @@ function isFormField(event: KeyboardEvent): boolean {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (view !== 'drive' || mode !== 'split' || isFormField(event)) return;
+  if (view !== 'drive' || isFormField(event)) return;
 
   if (event.key === ' ' || event.key === 'Escape') {
     event.preventDefault();
@@ -591,7 +638,7 @@ function onKeyDown(event: KeyboardEvent) {
 }
 
 function onKeyUp(event: KeyboardEvent) {
-  if (mode !== 'split' || isFormField(event)) return;
+  if (isFormField(event)) return;
   const dir = KEY_DIRS[event.key.toLowerCase()];
   if (!dir) return;
   releaseDir(dir, `k${dir}`);
@@ -639,40 +686,94 @@ function formatUptime(ms: number): string {
   return `${s}s`;
 }
 
+// ---- tuning fields ---------------------------------------------------------
+// One declarative table drives both directions: seed the inputs from whatever the
+// device reports, and build the echo/config payload from the inputs.
+
+interface NumField {
+  key: keyof TuningFields;
+  el: HTMLInputElement;
+}
+
+const NUM_FIELDS: NumField[] = [
+  { key: 'thresholdC', el: els.cfgThreshold },
+  { key: 'alertCooldownMs', el: els.cfgCool },
+  { key: 'telemetryMs', el: els.cfgTelemetry },
+  { key: 'logMs', el: els.cfgLog },
+  { key: 'turnPct', el: els.cfgTurn },
+  { key: 'rampStep', el: els.cfgRstep },
+  { key: 'rampMs', el: els.cfgRms },
+  { key: 'coastMs', el: els.cfgCoast },
+  { key: 'brakePct', el: els.cfgBrake },
+  { key: 'brakeMs', el: els.cfgBrakeMs },
+  { key: 'armStepDeg', el: els.cfgArmStep },
+  { key: 'gripStepDeg', el: els.cfgGripStep },
+  { key: 'jointTickMs', el: els.cfgJTick },
+  { key: 'armInterpMs', el: els.cfgAInterp },
+  { key: 'gripInterpMs', el: els.cfgGInterp },
+  { key: 'gripMaxDeg', el: els.cfgGripMax },
+  { key: 'armMinUs', el: els.cfgAMin },
+  { key: 'armMaxUs', el: els.cfgAMax },
+  { key: 'gripMinUs', el: els.cfgGMin },
+  { key: 'gripMaxUs', el: els.cfgGMax },
+  { key: 'cmdTimeoutMs', el: els.cfgTimeout },
+  { key: 'keepaliveMs', el: els.cfgKeepalive },
+  { key: 'staRebootSec', el: els.cfgStaLost },
+];
+
+const BOOL_FIELDS: { key: keyof TuningFields; el: HTMLInputElement }[] = [
+  { key: 'alertEnabled', el: els.cfgAlert },
+];
+
+const STR_FIELDS: { key: keyof TuningFields; el: HTMLInputElement }[] = [
+  { key: 'alertUrl', el: els.cfgUrl },
+  { key: 'apSsid', el: els.cfgApSsid },
+  { key: 'apPass', el: els.cfgApPass },
+];
+
+function syncRangeLabels() {
+  els.cfgTurnLabel.textContent = `${els.cfgTurn.value}%`;
+  els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
+  els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
+}
+
+function seedTuning(t: Partial<TuningFields>) {
+  for (const field of NUM_FIELDS) {
+    const value = t[field.key];
+    if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+    if (field.el.type === 'range') {
+      if (document.activeElement !== field.el) field.el.value = String(value);
+      continue;
+    }
+    seedInput(field.el, String(value));
+  }
+  for (const field of BOOL_FIELDS) {
+    const value = t[field.key];
+    if (typeof value !== 'boolean') continue;
+    if (document.activeElement !== field.el) field.el.checked = value;
+  }
+  for (const field of STR_FIELDS) {
+    const value = t[field.key];
+    if (typeof value !== 'string' || !value) continue;
+    seedInput(field.el, value);
+  }
+  syncRangeLabels();
+  // The grip ceiling changes what the round buttons treat as the end of travel.
+  paintJointButtons();
+}
+
 function applyTelemetry(t: Telemetry) {
   els.tObj.textContent = t.tObj === null ? '–' : `${t.tObj.toFixed(1)}°C`;
   els.tAmb.textContent = t.tAmb === null ? 'amb –' : `amb ${t.tAmb.toFixed(1)}°C`;
   els.clock.textContent = t.rtc ?? (t.rtcOk ? '–' : 'no RTC');
   els.sdState.textContent = t.sdOk ? `${t.logLines} rows` : 'no card';
   els.drops.textContent = `drops ${t.drops}`;
-
-  seedInput(els.cfgThreshold, t.thresholdC.toFixed(1));
-  seedInput(els.cfgTelemetry, String(t.telemetryMs));
-  seedInput(els.cfgLog, String(t.logMs));
-  seedInput(els.cfgRStep, String(t.rampStep));
-  seedInput(els.cfgRms, String(t.rampMs));
-  seedInput(els.cfgServoStep, String(t.servoStep));
-  seedInput(els.cfgUrl, t.alertUrl);
-  if (document.activeElement !== els.cfgAlert) els.cfgAlert.checked = t.alertEnabled;
-
-  if (Date.now() >= configLockUntil && document.activeElement !== els.cfgTurn) {
-    els.cfgTurn.value = String(t.turnPct);
-    els.cfgTurnLabel.textContent = `${t.turnPct}%`;
-  }
-  if (document.activeElement !== els.cfgCoast) {
-    seedInput(els.cfgCoast, String(t.coastMs));
-    els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
-  }
-  if (document.activeElement !== els.cfgBrake) {
-    seedInput(els.cfgBrake, String(t.brakePct));
-    els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
-  }
-
+  seedTuning(t);
   setAlert(t.alert || Date.now() < alertUntil, t.tObj, t.thresholdC);
 }
 
 function applyState(s: StateMsg) {
-  els.host.textContent = s.ip || 'offline';
+  els.host.textContent = s.mdns || s.ip || 'offline';
   els.mqttDot.className = `status-dot${s.mqtt ? ' ok' : ''}`;
   els.mqttLabel.textContent = s.mqtt ? 'LIVE' : 'OFF';
   els.loopHz.textContent = String(Math.round(s.loopHz));
@@ -686,65 +787,131 @@ function applyState(s: StateMsg) {
   els.uptime.textContent = formatUptime(s.uptimeMs);
   els.cmdCount.textContent = `cmds ${s.cmdCount}`;
   els.coastInd.classList.toggle('on', !!s.coasting);
+  els.brakeInd.classList.toggle('on', !!s.braking);
+  els.pulseRead.textContent = `${s.armPulse} / ${s.gripPulse} µs`;
+  els.sysNet.textContent = s.staUp ? s.staSsid || 'STA' : s.apMode ? `AP ${s.apSsid}` : 'offline';
+
+  seedTuning(s);
 
   // A hold is stepping locally; a state echo that arrives mid-hold is older than
   // the value the operator is producing, so it must not fight the buttons.
-  if (!jointHold && Number.isFinite(s.arm) && Number.isFinite(s.grip)) {
-    arm = s.arm;
-    grip = s.grip;
-    paintJoint('arm');
-    paintJoint('grip');
-    paintJointButtons();
+  if (!jointHold) {
+    syncJoint('arm', s.arm);
+    syncJoint('grip', s.grip);
   }
 }
 
 // ---- arm & grip ------------------------------------------------------------
-// Both joints are momentary buttons: one tap is one step, holding repeats. The
-// step size is a device setting, so it survives a reload and a different phone.
+// One tap is one step, holding repeats every jointTickMs. ARM and GRIP carry
+// separate step sizes, and each can spread its step over time so the joint walks
+// 1-2-3-4-5 instead of jumping.
 
-type Joint = 'arm' | 'grip';
-
-const JOINT_REPEAT_MS = 50;
-// Locked travel, mirrored by the firmware clamps: ARM 0 (down) .. 180 (up),
-// GRIP 0 (open) .. 70 (closed).
 const JOINT_MAX: Record<Joint, number> = { arm: 180, grip: 70 };
+const JOINT_PUBLISH_MS = 25;
 
-let arm = 90;
-let grip = 0;
+const joints: Record<Joint, { value: number; target: number; acc: number }> = {
+  arm: { value: 90, target: 90, acc: 0 },
+  grip: { value: 0, target: 0, acc: 0 },
+};
+
 let jointHold: { joint: Joint; dir: number; token: string } | null = null;
 let jointTimer: number | undefined;
+const jointDirty = new Set<Joint>();
+let jointPublishTimer: number | undefined;
 
 const jointBtns = [...document.querySelectorAll<HTMLButtonElement>('.joint-btn')];
-const jointValue = (joint: Joint) => (joint === 'arm' ? arm : grip);
+
+const jointStep = (joint: Joint) =>
+  joint === 'arm' ? num(els.cfgArmStep, 5, 1, 90) : num(els.cfgGripStep, 5, 1, 90);
+const jointInterp = (joint: Joint) =>
+  joint === 'arm' ? num(els.cfgAInterp, 0, 0, 1000) : num(els.cfgGInterp, 0, 0, 1000);
+const jointTick = () => num(els.cfgJTick, 50, 10, 500);
+// ARM is locked at 180; GRIP has an operating ceiling below its 70 degree stop.
+const jointCeiling = (joint: Joint) =>
+  joint === 'arm' ? JOINT_MAX.arm : clamp(num(els.cfgGripMax, 30, 1, 70), 1, JOINT_MAX.grip);
 
 function paintJoint(joint: Joint) {
   const label = joint === 'arm' ? els.armLabel : els.gripLabel;
-  label.textContent = `${jointValue(joint)}°`;
+  label.textContent = `${joints[joint].value}°`;
 }
 
 // A direction with no travel left gets dimmed, so a dead button is obvious.
 function paintJointButtons() {
   for (const btn of jointBtns) {
     const joint = btn.dataset.joint as Joint;
-    const value = jointValue(joint);
-    btn.classList.toggle('at-limit', Number(btn.dataset.step) > 0 ? value >= JOINT_MAX[joint] : value <= 0);
+    const value = joints[joint].value;
+    const ceiling = jointCeiling(joint);
+    btn.classList.toggle('at-limit', Number(btn.dataset.step) > 0 ? value >= ceiling : value <= 0);
   }
 }
 
-function servoStepSize(): number {
-  const step = Number(els.cfgServoStep.value);
-  return Number.isFinite(step) && step >= 1 ? Math.min(45, Math.round(step)) : 5;
+function flushJointPublish() {
+  jointPublishTimer = undefined;
+  if (!jointDirty.size) return;
+  const payload: Record<string, number> = {};
+  for (const joint of jointDirty) payload[joint] = joints[joint].value;
+  jointDirty.clear();
+  // An arm/grip-only message leaves the motors untouched on the device.
+  publishCmd(payload);
+}
+
+function setJointValue(joint: Joint, value: number) {
+  const state = joints[joint];
+  if (state.value === value) return;
+  state.value = value;
+  paintJoint(joint);
+  paintJointButtons();
+  jointDirty.add(joint);
+  if (jointPublishTimer === undefined) {
+    jointPublishTimer = window.setTimeout(flushJointPublish, JOINT_PUBLISH_MS);
+  }
+}
+
+function syncJoint(joint: Joint, value: number) {
+  if (!Number.isFinite(value)) return;
+  const state = joints[joint];
+  state.value = value;
+  state.target = value;
+  state.acc = 0;
+  paintJoint(joint);
+  paintJointButtons();
 }
 
 function stepJoint(joint: Joint, dir: number) {
-  const next = Math.max(0, Math.min(JOINT_MAX[joint], jointValue(joint) + dir * servoStepSize()));
-  if (next === jointValue(joint)) return;
-  if (joint === 'arm') arm = next;
-  else grip = next;
-  paintJoint(joint);
-  paintJointButtons();
-  // An arm/grip-only message leaves the motors untouched on the device.
-  publishCmd({ [joint]: next });
+  const state = joints[joint];
+  const next = clamp(state.target + dir * jointStep(joint), 0, jointCeiling(joint));
+  if (next === state.target) return;
+  state.target = next;
+  // Interpolation 0 lands the whole step at once; otherwise the frame loop walks
+  // it one degree at a time.
+  if (jointInterp(joint) === 0) setJointValue(joint, next);
+}
+
+// The frame loop spreads a queued step into single degrees: interpMs is the time
+// one whole step takes, so a 5 degree step with 200 ms moves 1 degree every 40 ms.
+let lastFrameMs = 0;
+
+function animateJoints(now: number) {
+  requestAnimationFrame(animateJoints);
+  const dt = lastFrameMs ? Math.min(120, now - lastFrameMs) : 0;
+  lastFrameMs = now;
+  if (dt <= 0) return;
+
+  for (const joint of ['arm', 'grip'] as const) {
+    const state = joints[joint];
+    const interp = jointInterp(joint);
+    if (interp <= 0 || state.value === state.target) {
+      state.acc = 0;
+      continue;
+    }
+    state.acc += (dt * jointStep(joint)) / interp;
+    const whole = Math.floor(state.acc);
+    if (whole < 1) continue;
+    state.acc -= whole;
+    const up = state.target > state.value;
+    const next = up ? Math.min(state.target, state.value + whole) : Math.max(state.target, state.value - whole);
+    setJointValue(joint, Math.round(next));
+  }
 }
 
 function stopJointHold(token?: string) {
@@ -771,7 +938,13 @@ for (const btn of jointBtns) {
     jointHold = { joint, dir, token: `p${event.pointerId}` };
     btn.classList.add('held');
     stepJoint(joint, dir);
-    jointTimer = window.setInterval(() => stepJoint(joint, dir), JOINT_REPEAT_MS);
+    jointTimer = window.setInterval(() => {
+      const state = joints[joint];
+      // While a step is still spreading out, hold the next one back; otherwise the
+      // target runs away from the value the operator can see.
+      if (state.value !== state.target) return;
+      stepJoint(joint, dir);
+    }, jointTick());
   });
 
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
@@ -781,40 +954,221 @@ for (const btn of jointBtns) {
   btn.addEventListener('contextmenu', (event) => event.preventDefault());
 }
 
+// ---- wifi manager ----------------------------------------------------------
+// The AP carries no control path, so this panel is the only way to move the device
+// to another network. It talks to the device over HTTP when the page is served from
+// the device, and over MQTT when the page is the Vercel build.
+
+let wifi: WifiMsg | null = null;
+let apOnly = false;
+let scanPolls = 0;
+
+async function api(path: string, body?: Record<string, unknown>): Promise<unknown | null> {
+  try {
+    const res = body
+      ? await fetch(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          cache: 'no-store',
+        })
+      : await fetch(path, { cache: 'no-store' });
+    if (!res.ok) return null;
+    if (!(res.headers.get('content-type') ?? '').includes('json')) return null;
+    return await res.json();
+  } catch {
+    // Vercel-hosted dashboard: no device on this origin, fall back to MQTT.
+    return null;
+  }
+}
+
+function renderWifiList(networks: WifiNetwork[]) {
+  els.wifiList.replaceChildren();
+  if (!networks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'wifi-empty';
+    empty.textContent = 'Belum ada hasil scan';
+    els.wifiList.append(empty);
+    return;
+  }
+  for (const net of networks) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'wifi-item';
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', String(net.ssid === els.wifiSsid.value));
+    const name = document.createElement('span');
+    name.textContent = net.ssid || '(tanpa nama)';
+    const meta = document.createElement('b');
+    meta.textContent = `${net.rssi} dBm${net.secure ? ' · kunci' : ''}`;
+    item.append(name, meta);
+    item.addEventListener('click', () => {
+      els.wifiSsid.value = net.ssid;
+      for (const other of els.wifiList.querySelectorAll('.wifi-item')) {
+        other.setAttribute('aria-selected', String(other === item));
+      }
+      els.wifiPass.focus();
+    });
+    els.wifiList.append(item);
+  }
+}
+
+function applyWifi(w: WifiMsg) {
+  wifi = w;
+  els.wifiSta.textContent = w.staUp ? w.staSsid || 'tersambung' : 'tidak tersambung';
+  els.wifiAp.textContent = w.apMode ? w.apSsid || 'aktif' : 'nonaktif';
+  els.wifiIp.textContent = w.ip || '–';
+  els.sysNet.textContent = w.staUp ? w.staSsid || 'STA' : w.apMode ? `AP ${w.apSsid}` : 'offline';
+
+  if (Array.isArray(w.networks)) renderWifiList(w.networks);
+  if (w.scanning) {
+    els.wifiNote.textContent = 'memindai...';
+    if (scanPolls++ < 12) window.setTimeout(() => scanWifi(false), 900);
+  } else if (w.scanFailed) {
+    scanPolls = 0;
+    els.wifiNote.textContent = 'scan gagal, tekan SCAN lagi';
+  } else if (Array.isArray(w.networks)) {
+    scanPolls = 0;
+    els.wifiNote.textContent = `${w.networks.length} jaringan`;
+  }
+
+  // AP-only means the device never reached a router: controls are unavailable by
+  // design, so the panel opens and the drive view steps aside.
+  const only = w.apMode && !w.staUp;
+  if (only && !apOnly) {
+    apOnly = true;
+    document.body.classList.add('ap-only');
+    openWifi();
+    toast('Mode AP setup: pilih WiFi rumah di sini untuk menyambungkan rover', {
+      type: 'info',
+      ms: 7000,
+    });
+  } else if (!only && apOnly) {
+    apOnly = false;
+    document.body.classList.remove('ap-only');
+  }
+}
+
+function openWifi() {
+  els.wifiModal.classList.remove('hidden');
+  if (wifi) {
+    applyWifi(wifi);
+  } else {
+    renderWifiList([]);
+    els.wifiNote.textContent = 'tekan SCAN untuk mencari jaringan';
+  }
+  void refreshWifi();
+}
+
+function closeWifi() {
+  els.wifiModal.classList.add('hidden');
+}
+
+async function refreshWifi() {
+  const status = (await api('/api/wifi/status')) as WifiMsg | null;
+  if (status) applyWifi(status);
+}
+
+async function scanWifi(force = true) {
+  els.wifiNote.textContent = 'memindai...';
+  scanPolls = 0;
+  const res = (await api('/api/wifi/scan', force ? {} : undefined)) as WifiMsg | null;
+  if (res) {
+    applyWifi(res);
+    return;
+  }
+  // No device on this origin: ask over MQTT and wait for the retained echo/wifi.
+  publishCmd({ wifiScan: true });
+  els.wifiNote.textContent = 'memindai lewat MQTT...';
+}
+
+async function joinWifi() {
+  const ssid = els.wifiSsid.value.trim();
+  const pass = els.wifiPass.value;
+  if (!ssid) {
+    toast('SSID masih kosong', { type: 'warn' });
+    return;
+  }
+  const ok = await confirmDialog({
+    title: 'PINDAH JARINGAN',
+    body: `Device akan menyambung ke "${ssid}". Sambungan MQTT terputus sebentar saat itu.`,
+    confirmLabel: 'HUBUNGKAN',
+  });
+  if (!ok) return;
+  const res = await api('/api/wifi', { ssid, pass });
+  if (!res) publishConfig({ wifiSsid: ssid, wifiPass: pass }, false);
+  els.wifiPass.value = '';
+  toast(`Menyambung ke ${ssid}...`, { type: 'ok', ms: 5000 });
+}
+
+async function rebootDevice() {
+  const ok = await confirmDialog({
+    title: 'REBOOT DEVICE',
+    body: 'ESP32 akan dimatikan lalu dinyalakan lagi. Sambungan MQTT terputus sekitar 5 detik.',
+    confirmLabel: 'REBOOT',
+  });
+  if (!ok) return;
+  const res = await api('/api/reboot', { confirm: true });
+  if (!res) publishConfig({ reboot: true }, false);
+  toast('Perintah reboot terkirim', { type: 'ok', ms: 5000 });
+}
+
+async function resetDevice() {
+  const ok = await confirmDialog({
+    title: 'RESET KE DEFAULT',
+    body: 'Seluruh config kembali ke nilai default: tuning, kalibrasi servo, nama WiFi, dan kredensial STA. Device lalu reboot dan mencoba WiFi bawaan lagi.',
+    confirmLabel: 'RESET',
+    danger: true,
+    requireText: 'RESET',
+  });
+  if (!ok) return;
+  const res = await api('/api/reset', { confirm: true });
+  if (!res) publishConfig({ reset: true }, false);
+  toast('Reset terkirim, device akan kembali ke default', { type: 'warn', ms: 6000 });
+}
+
+els.netBtn.addEventListener('click', openWifi);
+els.sysOpen.addEventListener('click', openWifi);
+els.wifiClose.addEventListener('click', closeWifi);
+els.wifiModal.addEventListener('pointerdown', (event) => {
+  if (event.target === els.wifiModal) closeWifi();
+});
+els.wifiScan.addEventListener('click', () => void scanWifi(true));
+els.wifiJoin.addEventListener('click', () => void joinWifi());
+els.wifiReboot.addEventListener('click', () => void rebootDevice());
+els.wifiReset.addEventListener('click', () => void resetDevice());
+els.sysReboot.addEventListener('click', () => void rebootDevice());
+els.sysReset.addEventListener('click', () => void resetDevice());
+
 // ---- config ----------------------------------------------------------------
 
-els.cfgTurn.addEventListener('input', () => {
-  els.cfgTurnLabel.textContent = `${els.cfgTurn.value}%`;
-});
+function buildConfigPayload(): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  for (const field of NUM_FIELDS) {
+    const value = Number(field.el.value);
+    if (!Number.isFinite(value)) continue;
+    payload[field.key] = value;
+  }
+  for (const field of BOOL_FIELDS) payload[field.key] = field.el.checked;
+  for (const field of STR_FIELDS) payload[field.key] = field.el.value.trim();
+  return payload;
+}
 
-els.cfgCoast.addEventListener('input', () => {
-  els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
-});
-
-els.cfgBrake.addEventListener('input', () => {
-  els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
-});
+els.cfgTurn.addEventListener('input', syncRangeLabels);
+els.cfgCoast.addEventListener('input', syncRangeLabels);
+els.cfgBrake.addEventListener('input', syncRangeLabels);
 
 els.cfgApply.addEventListener('click', () => {
+  // Hold incoming echoes off for a moment so a stale value cannot snap the fields back.
   configLockUntil = Date.now() + 3000;
-  publishConfig({
-    thresholdC: Number(els.cfgThreshold.value),
-    telemetryMs: Number(els.cfgTelemetry.value),
-    logMs: Number(els.cfgLog.value),
-    turnPct: Number(els.cfgTurn.value),
-    rampStep: Number(els.cfgRStep.value),
-    rampMs: Number(els.cfgRms.value),
-    servoStep: Number(els.cfgServoStep.value),
-    coastMs: Number(els.cfgCoast.value),
-    brakePct: Number(els.cfgBrake.value),
-    alertEnabled: els.cfgAlert.checked,
-    alertUrl: els.cfgUrl.value.trim(),
-  });
+  publishConfig(buildConfigPayload());
+  toast('Config tersimpan di device', { type: 'ok' });
 });
 
 els.cfgClock.addEventListener('click', () => {
   // Not retained: a stale epoch on every reconnect would keep resetting the clock.
   publishConfig({ epoch: Math.floor(Date.now() / 1000) }, false);
+  toast('Jam device disetel', { type: 'ok' });
 });
 
 // ---- fullscreen ------------------------------------------------------------
@@ -848,6 +1202,9 @@ document.addEventListener('fullscreenchange', async () => {
 
 window.addEventListener('blur', stopAll);
 window.addEventListener('pagehide', stopAll);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopAll();
+});
 
 // ---- touch UX --------------------------------------------------------------
 // A long press on a pad used to raise the browser's own menu and to start
@@ -856,7 +1213,10 @@ window.addEventListener('pagehide', stopAll);
 
 document.addEventListener('contextmenu', (event) => {
   const target = event.target as HTMLElement | null;
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+  if (
+    target &&
+    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+  ) {
     return;
   }
   event.preventDefault();
@@ -870,11 +1230,27 @@ document.addEventListener('dblclick', (event) => event.preventDefault());
 const savedSpeed = store.get('echo-speed');
 if (savedSpeed !== null) els.speed.value = savedSpeed;
 els.speedLabel.textContent = `${els.speed.value}%`;
-els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
-els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
+syncRangeLabels();
+renderWifiList([]);
 renderAxes();
 paintJoint('arm');
 paintJoint('grip');
 paintJointButtons();
-paintMode();
+requestAnimationFrame(animateJoints);
 connectMqtt();
+
+// Ask the device what it is: on the AP there is no control path at all.
+void (async () => {
+  const status = (await api('/api/status')) as StateMsg | null;
+  if (status) {
+    applyState(status);
+    applyWifi({
+      apMode: status.apMode,
+      staUp: status.staUp,
+      staSsid: status.staSsid,
+      apSsid: status.apSsid,
+      ip: status.ip,
+      mdns: status.mdns,
+    });
+  }
+})();

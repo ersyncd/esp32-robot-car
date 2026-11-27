@@ -15,7 +15,7 @@
           <div class="brand-mark" aria-hidden="true">E</div>
           <div class="brand-text">
             <h1>ECHO<span>ROVER</span></h1>
-            <p id="host">menghubungkan…</p>
+            <p id="host">menghubungkan...</p>
           </div>
         </div>
         <div class="top-right">
@@ -29,6 +29,7 @@
           <div class="chip chip-hz">
             <b id="loop-hz">–</b><small>Hz</small>
           </div>
+          <button id="net-btn" type="button" class="icon-btn" aria-label="Jaringan &amp; sistem" title="Jaringan &amp; sistem">☰</button>
           <button id="fs" type="button" class="icon-btn" aria-label="Fullscreen">⛶</button>
         </div>
       </header>
@@ -85,19 +86,48 @@
           </div>
 
           <div id="drive-top" class="stage-bar">
-            <div id="mode-switch" class="seg" role="tablist" aria-label="Control mode">
-              <button type="button" class="seg-btn" data-mode="split" aria-selected="true">SPLIT</button>
-              <button type="button" class="seg-btn" data-mode="stick" aria-selected="false">STICK</button>
-            </div>
-            <div id="coast-ind" class="coast-chip" title="Inertia glide active"><span></span>INERTIA</div>
+            <div id="coast-ind" class="coast-chip" title="Inersia: rover masih meluncur"><span></span>INERTIA</div>
+            <div id="brake-ind" class="coast-chip brake" title="Rem balik aktif"><span></span>BRAKE</div>
             <div class="axis-pair">
               <span>THR <b id="thr-val">0</b></span>
               <span>STR <b id="steer-val">0</b></span>
             </div>
           </div>
 
+          <!-- Speed and joints sit above the deck: the deck stays in the thumb zone. -->
+          <div class="utility">
+            <div class="utility-card">
+              <div class="utility-head"><span>MAX SPEED</span><b id="speed-label">60%</b></div>
+              <input id="speed" type="range" min="20" max="100" step="5" value="60" aria-label="Max speed" />
+            </div>
+            <div class="utility-card servo-card">
+              <div class="joint">
+                <div class="joint-head"><span>ARM</span><b id="arm-label">90°</b></div>
+                <div class="joint-row">
+                  <button type="button" class="joint-btn" data-joint="arm" data-step="1" aria-label="Arm naik">
+                    <span class="joint-glyph">▲</span>
+                  </button>
+                  <button type="button" class="joint-btn" data-joint="arm" data-step="-1" aria-label="Arm turun">
+                    <span class="joint-glyph">▼</span>
+                  </button>
+                </div>
+              </div>
+              <div class="joint">
+                <div class="joint-head"><span>GRIP</span><b id="grip-label">0°</b></div>
+                <div class="joint-row">
+                  <button type="button" class="joint-btn" data-joint="grip" data-step="-1" aria-label="Grip buka">
+                    <span class="joint-glyph">◁</span>
+                  </button>
+                  <button type="button" class="joint-btn" data-joint="grip" data-step="1" aria-label="Grip tutup">
+                    <span class="joint-glyph">▷</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Split controller: left half is throttle (forward/back), right half is
-               steering (left/right). Hold a pad to drive, release to coast/brake. -->
+               steering (left/right). Hold a pad to drive, release to glide then brake. -->
           <div id="split-pad" class="deck" role="group" aria-label="Split drive controls">
             <div class="deck-half throttle">
               <div class="deck-head"><span>THROTTLE</span><small>maju / mundur</small></div>
@@ -114,11 +144,6 @@
               <button id="rev-thr" type="button" class="rev-chip" aria-pressed="false">⇅ BALIK ARAH</button>
             </div>
 
-            <div class="deck-center">
-              <button id="stop" type="button" aria-label="Stop">STOP</button>
-              <span class="center-note">HOLD<br />RELEASE</span>
-            </div>
-
             <div class="deck-half steer">
               <div class="deck-head"><span>STEER</span><small>kiri / kanan</small></div>
               <div class="rocker horizontal">
@@ -132,51 +157,6 @@
                 </button>
               </div>
               <button id="rev-steer" type="button" class="rev-chip" aria-pressed="false">⇆ BALIK ARAH</button>
-            </div>
-          </div>
-
-          <div id="stick-pad" class="stick-wrap hidden">
-            <div id="stick" class="stick" role="application" aria-label="Drive stick">
-              <span class="hint hint-top">MAJU</span>
-              <span class="hint hint-bottom">MUNDUR</span>
-              <span class="hint hint-left">KIRI</span>
-              <span class="hint hint-right">KANAN</span>
-              <div id="knob" class="knob"></div>
-            </div>
-            <div class="stick-readout">
-              <span>THR <b id="stick-thr">0</b></span>
-              <span>STR <b id="stick-steer">0</b></span>
-            </div>
-          </div>
-
-          <div class="utility">
-            <div class="utility-card">
-              <div class="utility-head"><span>MAX SPEED</span><b id="speed-label">60%</b></div>
-              <input id="speed" type="range" min="20" max="100" step="5" value="60" aria-label="Max speed" />
-            </div>
-            <div class="utility-card servo-card">
-              <div class="joint">
-                <div class="joint-head"><span>ARM</span><b id="arm-label">90°</b></div>
-                <div class="joint-row">
-                  <button type="button" class="joint-btn" data-joint="arm" data-step="1" aria-label="Arm up">
-                    <span class="joint-glyph">▲</span>UP
-                  </button>
-                  <button type="button" class="joint-btn" data-joint="arm" data-step="-1" aria-label="Arm down">
-                    <span class="joint-glyph">▼</span>DOWN
-                  </button>
-                </div>
-              </div>
-              <div class="joint">
-                <div class="joint-head"><span>GRIP</span><b id="grip-label">0°</b></div>
-                <div class="joint-row">
-                  <button type="button" class="joint-btn" data-joint="grip" data-step="-1" aria-label="Grip open">
-                    <span class="joint-glyph">◁</span>OPEN
-                  </button>
-                  <button type="button" class="joint-btn" data-joint="grip" data-step="1" aria-label="Grip close">
-                    <span class="joint-glyph">▷</span>CLOSE
-                  </button>
-                </div>
-              </div>
             </div>
           </div>
         </section>
@@ -218,16 +198,62 @@
                 <span id="cfg-brake-label" class="value-pill">60%</span>
               </div>
               <input id="cfg-brake" type="range" min="0" max="100" step="5" value="60" />
-              <p>Glide mempertahankan kecepatan terakhir selama waktu ini setelah gas dilepas, jadi rover masih meluncur. Rem lalu melawan inersia itu: makin besar, makin cepat berhenti. 0% memakai ramp akselerasi biasa.</p>
+              <label class="panel-row" for="cfg-brakems">
+                <span>Durasi rem (ms)</span>
+                <input id="cfg-brakems" type="number" min="0" max="500" step="10" value="90" class="field w-24 text-right" />
+              </label>
+              <p>Setelah gas dilepas rover masih meluncur selama glide, lalu motor diputar <b>berlawanan arah</b> selama durasi rem dengan kekuatan di atas. Itu yang benar-benar menghentikan roda; 0 ms mematikan rem balik.</p>
             </div>
 
             <div class="panel">
               <h2>ARM &amp; GRIP</h2>
-              <label class="panel-row" for="cfg-servo-step">
-                <span>Langkah per tick (°)</span>
-                <input id="cfg-servo-step" type="number" min="1" max="45" step="1" value="5" class="field w-24 text-right" />
+              <label class="panel-row" for="cfg-armstep">
+                <span>ARM langkah (°)</span>
+                <input id="cfg-armstep" type="number" min="1" max="90" step="1" value="5" class="field w-24 text-right" />
               </label>
-              <p>Tombol ARM/GRIP di halaman Drive menambah sekian derajat setiap tick 50 ms selama ditahan, jadi satu klik pun bergerak satu langkah. ARM terkunci di 0–180 (0 turun, 180 naik) dan GRIP di 0–70 (0 buka, 70 tutup); firmware menolak nilai di luar rentang itu.</p>
+              <label class="panel-row" for="cfg-gripstep">
+                <span>GRIP langkah (°)</span>
+                <input id="cfg-gripstep" type="number" min="1" max="90" step="1" value="5" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-jtick">
+                <span>Tick tahan (ms)</span>
+                <input id="cfg-jtick" type="number" min="10" max="500" step="10" value="50" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-ainterp">
+                <span>ARM interpolasi (ms)</span>
+                <input id="cfg-ainterp" type="number" min="0" max="1000" step="20" value="0" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-ginterp">
+                <span>GRIP interpolasi (ms)</span>
+                <input id="cfg-ginterp" type="number" min="0" max="1000" step="20" value="0" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-gripmax">
+                <span>GRIP batas atas (°)</span>
+                <input id="cfg-gripmax" type="number" min="1" max="70" step="1" value="30" class="field w-24 text-right" />
+              </label>
+              <p>Satu tekan menambah satu langkah; menahan menambah satu langkah tiap tick. Interpolasi 0 = langkah melompat (5° langsung). Interpolasi di atas 0 = naik 1° demi 1° (1-2-3-4-5) dan totalnya memakan waktu sebesar nilai itu. ARM terkunci 0–180, GRIP 0–70 dengan batas atas operasional di atas.</p>
+            </div>
+
+            <div class="panel">
+              <h2>Kalibrasi servo</h2>
+              <label class="panel-row" for="cfg-amin">
+                <span>ARM min (µs)</span>
+                <input id="cfg-amin" type="number" min="300" max="1500" step="10" value="500" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-amax">
+                <span>ARM max (µs)</span>
+                <input id="cfg-amax" type="number" min="1500" max="2700" step="10" value="2500" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-gmin">
+                <span>GRIP min (µs)</span>
+                <input id="cfg-gmin" type="number" min="300" max="1500" step="10" value="500" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-gmax">
+                <span>GRIP max (µs)</span>
+                <input id="cfg-gmax" type="number" min="800" max="2700" step="10" value="1300" class="field w-24 text-right" />
+              </label>
+              <div class="panel-row"><span>Pulsa sekarang</span><span id="pulse-read" class="value-pill">– / –</span></div>
+              <p>GRIP memakai rentangnya sendiri: 0–70° disebar 500–1300 µs. Menyebarnya ke 2500 µs adalah yang dulu mendorong claw melewati batas mekanik dan membuat gigi mentok. Naikkan nilai µs sedikit demi sedikit sambil memantau pulsa di atas.</p>
             </div>
 
             <div class="panel">
@@ -235,6 +261,10 @@
               <label class="panel-row" for="cfg-threshold">
                 <span>Ambang °C</span>
                 <input id="cfg-threshold" type="number" min="0" max="200" step="0.5" value="50" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-cool">
+                <span>Jeda alert (ms)</span>
+                <input id="cfg-cool" type="number" min="0" max="600000" step="1000" value="30000" class="field w-24 text-right" />
               </label>
               <label class="panel-row" for="cfg-telemetry">
                 <span>Telemetry ms</span>
@@ -252,6 +282,43 @@
                 <span>Alert endpoint</span>
                 <input id="cfg-url" type="url" spellcheck="false" class="field font-mono text-xs" />
               </label>
+              <p>Jeda alert menahan kiriman berulang selagi suhu masih di atas ambang, supaya kuota Firebase tidak habis karena satu sensor yang berisik.</p>
+            </div>
+
+            <div class="panel">
+              <h2>Pengaman &amp; koneksi</h2>
+              <label class="panel-row" for="cfg-timeout">
+                <span>Timeout perintah (ms)</span>
+                <input id="cfg-timeout" type="number" min="400" max="5000" step="100" value="1200" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-keepalive">
+                <span>Keepalive tahan (ms)</span>
+                <input id="cfg-keepalive" type="number" min="50" max="1000" step="50" value="200" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-stalost">
+                <span>Reboot bila STA mati (s)</span>
+                <input id="cfg-stalost" type="number" min="0" max="3600" step="10" value="90" class="field w-24 text-right" />
+              </label>
+              <p>Tanpa perintah baru selama timeout, motor dihentikan (1200 ms adalah perilaku fail-safe). Keepalive adalah jeda kirim ulang saat tombol ditahan. Kalau STA mati lebih lama dari nilai reboot, device restart supaya AP setup naik lagi; 0 mematikan reboot otomatis.</p>
+            </div>
+
+            <div class="panel">
+              <h2>Jaringan &amp; sistem</h2>
+              <div class="panel-row"><span>Status</span><span id="sys-net" class="value-pill">–</span></div>
+              <button id="sys-open" type="button" class="btn-ghost">WIFI MANAGER</button>
+              <div class="panel-row mt-1">
+                <button id="sys-reboot" type="button" class="btn-ghost">REBOOT</button>
+                <button id="sys-reset" type="button" class="btn-danger">RESET</button>
+              </div>
+              <label class="panel-row" for="cfg-apssid">
+                <span>Nama AP setup</span>
+                <input id="cfg-apssid" type="text" maxlength="31" class="field w-40 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-appass">
+                <span>Password AP</span>
+                <input id="cfg-appass" type="text" maxlength="63" class="field w-40 text-right" />
+              </label>
+              <p>Reboot mematikan lalu menyalakan ESP32. Reset mengembalikan seluruh config ke nilai default (termasuk WiFi) lalu reboot. Keduanya minta konfirmasi dan perubahan ini baru berlaku setelah reboot.</p>
             </div>
           </div>
 
@@ -263,6 +330,57 @@
         </section>
       </main>
     </div>
+
+    <!-- WiFi manager. Opened from the control page and from Settings; in AP-only mode
+         the SPA opens it on load, because the AP carries no control path. -->
+    <div id="wifi-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wifi-title">
+      <div class="modal-card wide">
+        <div class="modal-head">
+          <h3 id="wifi-title">JARINGAN &amp; SISTEM</h3>
+          <button id="wifi-close" type="button" class="icon-btn" aria-label="Tutup">✕</button>
+        </div>
+        <div class="wifi-status">
+          <div><span>STA</span><b id="wifi-sta">–</b></div>
+          <div><span>AP</span><b id="wifi-ap">–</b></div>
+          <div><span>IP</span><b id="wifi-ip">–</b></div>
+        </div>
+        <div class="modal-row">
+          <button id="wifi-scan" type="button" class="btn-ghost">SCAN ULANG</button>
+          <span id="wifi-note" class="modal-note"></span>
+        </div>
+        <div id="wifi-list" class="wifi-list" role="listbox" aria-label="Daftar jaringan"></div>
+        <label class="panel-col" for="wifi-ssid">
+          <span>SSID</span>
+          <input id="wifi-ssid" type="text" spellcheck="false" autocomplete="off" class="field" />
+        </label>
+        <label class="panel-col" for="wifi-pass">
+          <span>Password</span>
+          <input id="wifi-pass" type="password" spellcheck="false" autocomplete="off" class="field" />
+        </label>
+        <button id="wifi-join" type="button" class="btn-primary">HUBUNGKAN</button>
+        <div class="modal-row">
+          <button id="wifi-reboot" type="button" class="btn-ghost">REBOOT</button>
+          <button id="wifi-reset" type="button" class="btn-danger">RESET</button>
+        </div>
+        <p class="modal-note">Ganti jaringan tidak mengubah mode WiFi; device menyambung ulang sebagai STA. Bila STA tetap gagal, device restart dan menaikkan AP setup.</p>
+      </div>
+    </div>
+
+    <!-- Custom confirm dialog: blocking until answered, no native confirm(). -->
+    <div id="dialog" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title">
+      <div class="modal-card">
+        <h3 id="dialog-title">Konfirmasi</h3>
+        <p id="dialog-body" class="modal-text"></p>
+        <input id="dialog-input" type="text" class="field hidden" spellcheck="false" autocomplete="off" />
+        <div class="modal-actions">
+          <button id="dialog-cancel" type="button" class="btn-ghost">BATAL</button>
+          <button id="dialog-ok" type="button" class="btn-primary">YA</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toasts" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
