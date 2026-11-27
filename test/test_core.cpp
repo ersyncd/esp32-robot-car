@@ -114,14 +114,46 @@ static void test_servo_mapping() {
   assert(clampGrip(70) == 70);
   assert(clampGrip(71) == 70);
   assert(clampGrip(500) == 70);
-  assert(servoPulseUsSpan(0, GRIP_MAX_DEG) == 500);
-  assert(servoPulseUsSpan(70, GRIP_MAX_DEG) == 2500);
-  assert(servoPulseUsSpan(35, GRIP_MAX_DEG) == 1500);
-  assert(servoPulseUsSpan(999, GRIP_MAX_DEG) == 2500);
+  // The operating limit is a setting: the caller clamps to it, the hard ceiling
+  // stays 70 so nothing can travel further even with a bad setting.
+  assert(clampJoint(45, 30) == 30);
+  assert(clampJoint(-1, 30) == 0);
+  assert(clampJoint(45, 90) == 45);
+  // GRIP carries its own pulse span: 0..70 -> 500..1300 us. Spreading it over the
+  // full 2500 us is what drove the claw into its mechanical stop.
+  assert(servoPulseUsSpan(0, 70, 500, 1300) == 500);
+  assert(servoPulseUsSpan(30, 70, 500, 1300) == 842);
+  assert(servoPulseUsSpan(35, 70, 500, 1300) == 900);
+  assert(servoPulseUsSpan(70, 70, 500, 1300) == 1300);
+  assert(servoPulseUsSpan(999, 70, 500, 1300) == 1300);
+  assert(servoPulseUsSpan(-3, 70, 500, 1300) == 500);
+  // A degenerate span must not divide by zero.
+  assert(servoPulseUsSpan(10, 0, 500, 1300) == 500);
   // 1500 us of a 20 ms period is 7.5 % of a 16-bit range.
   assert(servoDuty(1500) == 4915);
   assert(servoDuty(0) == 0);
   assert(servoDuty(20000) == 65535);
+}
+
+static void test_brake_target() {
+  // Counter-drive is proportional to the speed at release and flips the sign.
+  const Motors both = brakeTargetFor({60, 60}, 60);
+  assert(both.left == -36 && both.right == -36);
+  const Motors mixed = brakeTargetFor({-80, 80}, 50);
+  assert(mixed.left == 40 && mixed.right == -40);
+  const Motors asym = brakeTargetFor({40, -20}, 50);
+  assert(asym.left == -20 && asym.right == 10);
+  // Full strength reverses the whole speed.
+  const Motors full = brakeTargetFor({100, -100}, 100);
+  assert(full.left == -100 && full.right == 100);
+  // 0 disables the reverse pulse; a stationary rover has nothing to brake.
+  const Motors off = brakeTargetFor({60, 60}, 0);
+  assert(off.left == 0 && off.right == 0);
+  const Motors idle = brakeTargetFor({0, 0}, 60);
+  assert(idle.left == 0 && idle.right == 0);
+  // Out-of-range strength clamps to 100 %.
+  const Motors clamped = brakeTargetFor({60, 60}, 250);
+  assert(clamped.left == -60 && clamped.right == -60);
 }
 
 static void test_threshold_alarm() {
@@ -148,6 +180,7 @@ int main() {
   test_brake_step();
   test_command_timeout();
   test_servo_mapping();
+  test_brake_target();
   test_threshold_alarm();
   printf("echo_core: all assertions passed\n");
   return 0;

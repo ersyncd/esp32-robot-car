@@ -79,24 +79,51 @@ inline bool commandExpired(uint32_t now, uint32_t lastCommand, uint32_t timeoutM
   return (now - lastCommand) >= timeoutMs;
 }
 
+// Reverse pulse for the active brake. Letting the PWM fall to zero only stops
+// driving: the wheels keep their momentum and the rover coasts. Driving the other
+// way for a short window kills that momentum, so brakePct is the counter-drive
+// magnitude as a percentage of the speed at release.
+inline Motors brakeTargetFor(const Motors& atRelease, int brakePct) {
+  const int pct = brakePct < 0 ? 0 : (brakePct > 100 ? 100 : brakePct);
+  if (pct == 0) return {0, 0};
+  const int left = atRelease.left;
+  const int right = atRelease.right;
+  const int leftMag = left < 0 ? -left : left;
+  const int rightMag = right < 0 ? -right : right;
+  const int leftDrive = (leftMag * pct) / 100;
+  const int rightDrive = (rightMag * pct) / 100;
+  return {left > 0 ? -leftDrive : (left < 0 ? leftDrive : 0),
+          right > 0 ? -rightDrive : (right < 0 ? rightDrive : 0)};
+}
+
 // The two servo joints. MG995 accepts 500-2500 us. ARM sweeps 0 (down) to 180
-// (up). GRIP runs 0 (open) to 70 (closed): 70 is the mechanical stop, so the
-// value is locked there and a bad command cannot drive it past its travel.
-constexpr int ARM_MAX_DEG = 180;
-constexpr int GRIP_MAX_DEG = 70;
+// (up). GRIP runs 0 (open) to GRIP_HARD_MAX_DEG (closed): 70 is the mechanical
+// stop, so the value is locked there and a bad command cannot drive it past its
+// travel. That is the ceiling; the operating limit is separate so the claw can
+// be brought up gently.
+constexpr int ARM_HARD_MAX_DEG = 180;
+constexpr int GRIP_HARD_MAX_DEG = 70;
+constexpr int SERVO_MIN_US = 500;
+constexpr int SERVO_MAX_US = 2500;
 
-inline int clampArm(int deg) { return deg < 0 ? 0 : (deg > ARM_MAX_DEG ? ARM_MAX_DEG : deg); }
-inline int clampGrip(int deg) { return deg < 0 ? 0 : (deg > GRIP_MAX_DEG ? GRIP_MAX_DEG : deg); }
+inline int clampJoint(int deg, int maxDeg) {
+  return deg < 0 ? 0 : (deg > maxDeg ? maxDeg : deg);
+}
 
-// Each joint spreads its own value range over the full pulse span, so the 0-70
-// grip keeps the same mechanical resolution as the 0-180 arm.
-inline int servoPulseUsSpan(int deg, int maxDeg, int minUs = 500, int maxUs = 2500) {
-  const int clamped = deg < 0 ? 0 : (deg > maxDeg ? maxDeg : deg);
+inline int clampArm(int deg) { return clampJoint(deg, ARM_HARD_MAX_DEG); }
+inline int clampGrip(int deg) { return clampJoint(deg, GRIP_HARD_MAX_DEG); }
+
+// Degrees -> pulse over an explicit span. The grip linkage reaches its stop well
+// before 2500 us, so each joint carries its own endpoints: spreading 0-70 over the
+// full span would drive the claw past its mechanical stop.
+inline int servoPulseUsSpan(int deg, int maxDeg, int minUs, int maxUs) {
+  if (maxDeg <= 0) return minUs;
+  const int clamped = clampJoint(deg, maxDeg);
   return minUs + (clamped * (maxUs - minUs)) / maxDeg;
 }
 
-inline int servoPulseUs(int deg, int minUs = 500, int maxUs = 2500) {
-  return servoPulseUsSpan(deg, ARM_MAX_DEG, minUs, maxUs);
+inline int servoPulseUs(int deg, int minUs = SERVO_MIN_US, int maxUs = SERVO_MAX_US) {
+  return servoPulseUsSpan(deg, ARM_HARD_MAX_DEG, minUs, maxUs);
 }
 
 // Duty for an LEDC channel at 50 Hz (20 ms period). Default maxDuty is 16-bit.

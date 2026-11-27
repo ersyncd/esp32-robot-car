@@ -75,25 +75,58 @@ constexpr uint32_t SERVO_HZ = 50;
 constexpr uint8_t SERVO_BITS = 16;
 constexpr uint32_t SERVO_MAX_DUTY = (1u << SERVO_BITS) - 1u;
 
-constexpr uint32_t CMD_TIMEOUT_MS = 1200;   // hold-to-drive: stop when commands stop
+constexpr uint32_t CMD_TIMEOUT_MS_DEFAULT = 1200;  // hold-to-drive: stop when commands stop
+constexpr uint32_t CMD_TIMEOUT_MS_MIN = 400;
+constexpr uint32_t CMD_TIMEOUT_MS_MAX = 5000;
 constexpr int RAMP_STEP_DEFAULT = 25;       // percent per ramp tick
 constexpr uint32_t RAMP_MS_DEFAULT = 15;    // ms between ramp ticks
-constexpr int BRAKE_PCT_DEFAULT = 60;       // extra decel strength when slowing down
+constexpr int BRAKE_PCT_DEFAULT = 60;       // counter-drive strength of the active brake
+constexpr uint32_t BRAKE_MS_DEFAULT = 90;   // how long the counter-drive lasts
+constexpr uint32_t BRAKE_MS_MAX = 500;
 constexpr uint32_t COAST_MS_DEFAULT = 150;  // glide kept after an explicit release
 constexpr uint32_t COAST_MS_MAX = 800;
 constexpr uint32_t STATE_HEARTBEAT_MS = 5000;
 constexpr uint32_t WIFI_RETRY_MS = 5000;
+// A sweep takes 2-4 s; past this the UI is told the scan failed instead of spinning.
+constexpr uint32_t WIFI_SCAN_BUDGET_MS = 12000;
 
 constexpr float THRESHOLD_C_DEFAULT = 50.0f;
 constexpr float THRESHOLD_HYSTERESIS_C = 2.0f;
 constexpr uint32_t TELEMETRY_MS_DEFAULT = 2000;
 constexpr uint32_t LOG_MS_DEFAULT = 1000;
 constexpr int TURN_PCT_DEFAULT = 60;  // inner wheel speed, percent of the outer one
+constexpr uint32_t ALERT_COOLDOWN_MS_DEFAULT = 30000;
+constexpr uint32_t ALERT_COOLDOWN_MS_MAX = 600000;
 
-// Degrees one click or one hold tick adds to ARM/GRIP on the dashboard. The
-// device stores it; the UI does the stepping.
-constexpr int SERVO_STEP_DEFAULT = 5;
-constexpr int SERVO_STEP_MAX = 45;
+// Joint tuning. The dashboard steps ARM/GRIP itself; the device stores the values
+// and clamps every command, so the settings survive a reload or another phone.
+constexpr int JOINT_STEP_DEFAULT = 5;   // degrees per hold tick
+constexpr int JOINT_STEP_MAX = 90;
+constexpr uint32_t JOINT_TICK_MS_DEFAULT = 50;
+constexpr uint32_t JOINT_TICK_MS_MAX = 500;
+constexpr uint32_t JOINT_INTERP_MS_DEFAULT = 0;  // 0 = jump the whole step at once
+constexpr uint32_t JOINT_INTERP_MS_MAX = 1000;
+constexpr uint32_t KEEPALIVE_MS_DEFAULT = 200;   // dashboard republish while held
+constexpr uint32_t KEEPALIVE_MS_MAX = 1000;
+
+// GRIP's linkage reaches its stop far below 2500 us, so it carries its own span.
+// 1300 us at 70 degrees is where the claw closed before; spreading 0-70 over
+// 500-2500 us is what pushed it past the mechanical stop.
+constexpr int GRIP_MAX_DEG_DEFAULT = 30;  // operating limit; the hard ceiling stays 70
+constexpr int ARM_MIN_US_DEFAULT = 500;
+constexpr int ARM_MAX_US_DEFAULT = 2500;
+constexpr int GRIP_MIN_US_DEFAULT = 500;
+constexpr int GRIP_MAX_US_DEFAULT = 1300;
+constexpr int SERVO_TRIM_MIN = 300;
+constexpr int SERVO_TRIM_MAX = 2700;
+
+constexpr uint32_t STA_REBOOT_SEC_DEFAULT = 90;
+constexpr uint32_t STA_REBOOT_SEC_MAX = 3600;
+constexpr size_t AP_SSID_MAX = 32;
+constexpr size_t AP_PASS_MAX = 64;
+constexpr size_t WIFI_SSID_MAX = 33;
+constexpr size_t WIFI_PASS_MAX = 65;
+constexpr uint32_t WIFI_CONNECT_WAIT_MS = 10000;  // boot-time STA attempt, inside setup()
 
 constexpr size_t JOB_TEXT_MAX = 224;
 constexpr size_t LOG_QUEUE_DEPTH = 8;
@@ -110,6 +143,7 @@ constexpr const char* TOPIC_TELEMETRY = "echo/telemetry";
 constexpr const char* TOPIC_CONFIG = "echo/config";
 constexpr const char* TOPIC_ALERT = "echo/alert";
 constexpr const char* TOPIC_AVAILABILITY = "echo/availability";
+constexpr const char* TOPIC_WIFI = "echo/wifi";
 constexpr const char* AP_SSID = "echo-setup";
 
 constexpr bool MQTT_ENABLED = sizeof(ECHO_MQTT_PASS) > 1;
@@ -122,6 +156,45 @@ PsychicMqttClient mqtt;
 Adafruit_MLX90614 mlx;
 RTC_DS3231 rtc;
 Preferences prefs;
+
+// Everything tunable at runtime, in one block: the same fields are loaded from
+// NVS, saved to NVS, parsed from echo/config and echoed in state/telemetry.
+struct Tuning {
+  float thresholdC = THRESHOLD_C_DEFAULT;
+  uint32_t telemetryMs = TELEMETRY_MS_DEFAULT;
+  uint32_t logMs = LOG_MS_DEFAULT;
+  int turnPct = TURN_PCT_DEFAULT;
+  int rampStep = RAMP_STEP_DEFAULT;
+  uint32_t rampMs = RAMP_MS_DEFAULT;
+  int brakePct = BRAKE_PCT_DEFAULT;
+  uint32_t brakeMs = BRAKE_MS_DEFAULT;
+  uint32_t coastMs = COAST_MS_DEFAULT;
+  int armStepDeg = JOINT_STEP_DEFAULT;
+  int gripStepDeg = JOINT_STEP_DEFAULT;
+  uint32_t jointTickMs = JOINT_TICK_MS_DEFAULT;
+  uint32_t armInterpMs = JOINT_INTERP_MS_DEFAULT;
+  uint32_t gripInterpMs = JOINT_INTERP_MS_DEFAULT;
+  uint32_t keepaliveMs = KEEPALIVE_MS_DEFAULT;
+  uint32_t cmdTimeoutMs = CMD_TIMEOUT_MS_DEFAULT;
+  int gripMaxDeg = GRIP_MAX_DEG_DEFAULT;
+  int armMinUs = ARM_MIN_US_DEFAULT;
+  int armMaxUs = ARM_MAX_US_DEFAULT;
+  int gripMinUs = GRIP_MIN_US_DEFAULT;
+  int gripMaxUs = GRIP_MAX_US_DEFAULT;
+  uint32_t alertCooldownMs = ALERT_COOLDOWN_MS_DEFAULT;
+  uint32_t staRebootSec = STA_REBOOT_SEC_DEFAULT;
+  bool alertEnabled = true;
+  char apSsid[AP_SSID_MAX] = {};
+  char apPass[AP_PASS_MAX] = {};
+  char alertUrl[ALERT_URL_MAX] = ECHO_ALERT_URL;
+
+  // The AP name and password carry the constants above, which a member initializer
+  // cannot copy into a char array.
+  Tuning() {
+    snprintf(apSsid, sizeof(apSsid), "%s", AP_SSID);
+    snprintf(apPass, sizeof(apPass), "%s", ECHO_AP_PASS);
+  }
+};
 
 struct Shared {
   echo::Motors target;
@@ -142,19 +215,15 @@ struct Shared {
   bool dirty = false;
   bool mqttConnected = false;
 
-  // Config, persisted to NVS.
-  float thresholdC = THRESHOLD_C_DEFAULT;
-  uint32_t telemetryMs = TELEMETRY_MS_DEFAULT;
-  uint32_t logMs = LOG_MS_DEFAULT;
-  int turnPct = TURN_PCT_DEFAULT;
-  int rampStep = RAMP_STEP_DEFAULT;
-  uint32_t rampMs = RAMP_MS_DEFAULT;
-  int brakePct = BRAKE_PCT_DEFAULT;
-  uint32_t coastMs = COAST_MS_DEFAULT;
-  int servoStep = SERVO_STEP_DEFAULT;
+  // Runtime motion timers, not persisted.
   uint32_t coastUntil = 0;  // millis deadline; 0 means no glide pending
-  bool alertEnabled = true;
-  char alertUrl[ALERT_URL_MAX] = ECHO_ALERT_URL;
+  uint32_t brakeUntil = 0;  // millis deadline for the reverse pulse
+  echo::Motors brakeTarget;
+  int armPulse = 0;  // last pulse written, for calibration from the dashboard
+  int gripPulse = 0;
+
+  // Config, persisted to NVS.
+  Tuning tuning;
 
   // Last sensor sample.
   float tObj = NAN;
@@ -196,7 +265,14 @@ uint32_t lastSampleMs = 0;
 uint32_t lastLogMs = 0;
 int servoArmApplied = -1;
 int servoGripApplied = -1;
+// The pulse span is tracked too: trimming it from the dashboard must re-drive the
+// servo even when the angle itself did not change.
+int servoArmMinUs = -1;
+int servoArmMaxUs = -1;
+int servoGripMinUs = -1;
+int servoGripMaxUs = -1;
 bool alertLatched = false;
+uint32_t lastAlertMs = 0;
 bool networkUp = false;
 bool apMode = false;
 bool serverStarted = false;
@@ -206,8 +282,79 @@ bool mqttStarted = false;
 // Resolved as <MDNS_HOST>.local, i.e. http://echo.local/ on the same LAN.
 constexpr char MDNS_HOST[] = "echo";
 
+// ---- wifi manager ---------------------------------------------------------
+// The WiFi mode is fixed at boot (see AGENTS.md): switching STA<->AP at runtime
+// blocks the loop task and trips the watchdog. So a failed boot attempt raises the
+// setup AP *alongside* STA, and loop() only ever calls WiFi.begin() to move networks.
+char staSsid[WIFI_SSID_MAX] = "";
+char staPass[WIFI_PASS_MAX] = "";
+char pendingSsid[WIFI_SSID_MAX] = "";
+char pendingPass[WIFI_PASS_MAX] = "";
+bool staUp = false;
+bool scanRunning = false;
+bool scanReady = false;
+bool scanFailed = false;
+volatile bool wifiScanRequest = false;
+uint32_t scanDeadlineMs = 0;
+uint32_t staLostSince = 0;
+volatile bool wifiJoinPending = false;
+volatile bool rebootPending = false;
+volatile bool resetPending = false;
+bool resetInProgress = false;
+
+bool staConfigured() { return staSsid[0] != '\0'; }
+
+// Defined with the rest of the scan code, near serviceNetwork().
+void requestWifiScan();
+String wifiJson();
+
 bool credentialsSet() {
   return sizeof(ECHO_WIFI_SSID) > 1 && strcmp(ECHO_WIFI_SSID, "YOUR_WIFI_SSID") != 0;
+}
+
+void wifiLoad() {
+  prefs.begin("echo", true);
+  const String ssid = prefs.getString("ssid", "");
+  const String pass = prefs.getString("pass", "");
+  prefs.end();
+  // NVS wins; secrets.h is the factory fallback, which is what a reset lands on.
+  if (ssid.length()) {
+    snprintf(staSsid, sizeof(staSsid), "%s", ssid.c_str());
+    snprintf(staPass, sizeof(staPass), "%s", pass.c_str());
+  } else if (credentialsSet()) {
+    snprintf(staSsid, sizeof(staSsid), "%s", ECHO_WIFI_SSID);
+    snprintf(staPass, sizeof(staPass), "%s", ECHO_WIFI_PASS);
+  }
+}
+
+void wifiSave() {
+  prefs.begin("echo", false);
+  prefs.putString("ssid", staSsid);
+  prefs.putString("pass", staPass);
+  prefs.end();
+}
+
+void requestWifiJoin(const char* ssid, const char* pass) {
+  char s[WIFI_SSID_MAX];
+  char p[WIFI_PASS_MAX];
+  snprintf(s, sizeof(s), "%s", ssid ? ssid : "");
+  snprintf(p, sizeof(p), "%s", pass ? pass : "");
+  portENTER_CRITICAL(&sharedMux);
+  memcpy(pendingSsid, s, sizeof(pendingSsid));
+  memcpy(pendingPass, p, sizeof(pendingPass));
+  wifiJoinPending = true;
+  portEXIT_CRITICAL(&sharedMux);
+}
+
+// AP_STA, not AP: STA keeps retrying in the background while the setup AP stays up,
+// so no further mode change is ever needed on this boot.
+void raiseSetupAp() {
+  apMode = true;
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
+  WiFi.softAP(shared.tuning.apSsid, shared.tuning.apPass);
+  Serial.printf("[wifi] no STA link, setup AP \"%s\" at %s\n", shared.tuning.apSsid,
+                WiFi.softAPIP().toString().c_str());
 }
 
 Shared snapshot() {
@@ -233,8 +380,10 @@ void driveMotors(const echo::Motors& motors) {
   writeMotor(PIN_IN4, PIN_IN3, PIN_ENB, motors.right);
 }
 
-void writeServo(uint8_t pin, int deg, int maxDeg) {
-  ledcWrite(pin, echo::servoDuty(echo::servoPulseUsSpan(deg, maxDeg), SERVO_MAX_DUTY));
+int writeServo(uint8_t pin, int deg, int maxDeg, int minUs, int maxUs) {
+  const int pulse = echo::servoPulseUsSpan(deg, maxDeg, minUs, maxUs);
+  ledcWrite(pin, echo::servoDuty(pulse, SERVO_MAX_DUTY));
+  return pulse;
 }
 
 // One commit path for both the legacy `move` commands and the analog drive.
@@ -249,12 +398,23 @@ void commitMotion(const echo::Motors& target, const char* name, int throttle, in
 
   portENTER_CRITICAL(&sharedMux);
   const bool wasMoving = shared.target.left != 0 || shared.target.right != 0;
-  if (stopping && wasMoving && !hardStop && shared.coastUntil == 0 && shared.coastMs > 0) {
+  const Tuning& cfg = shared.tuning;
+  if (stopping && wasMoving && !hardStop && shared.coastUntil == 0 && cfg.coastMs > 0) {
     // First stop after driving: hold the previous target for the glide window.
-    shared.coastUntil = now + shared.coastMs;
-  } else {
-    // A repeated stop (STOP button or a second release) brakes at once.
+    // ramp() starts the reverse pulse when that window closes.
+    shared.coastUntil = now + cfg.coastMs;
+  } else if (stopping && cfg.brakeMs > 0) {
+    // An explicit brake (release from another tab or a lost focus) skips the glide
+    // and drives the wheels the other way from the speed they carry right now.
+    const echo::Motors counter = echo::brakeTargetFor(shared.actual, cfg.brakePct);
     shared.coastUntil = 0;
+    shared.brakeTarget = counter;
+    shared.brakeUntil = (counter.left || counter.right) ? now + cfg.brakeMs : 0;
+    shared.target = counter;
+  } else {
+    // A repeated stop with no brake configured just cuts the target.
+    shared.coastUntil = 0;
+    shared.brakeUntil = 0;
     shared.target = target;
   }
   shared.throttle = throttle;
@@ -297,7 +457,7 @@ void applyDrive(int throttle, int steer, bool probe = false, uint64_t rxUs = 0,
 
   int turnPct;
   portENTER_CRITICAL(&sharedMux);
-  turnPct = shared.turnPct;
+  turnPct = shared.tuning.turnPct;
   portEXIT_CRITICAL(&sharedMux);
 
   const char* name = "stop";
@@ -311,152 +471,293 @@ void applyDrive(int throttle, int steer, bool probe = false, uint64_t rxUs = 0,
 
 void applyJointCommand(int arm, int grip) {
   portENTER_CRITICAL(&sharedMux);
+  // The grip ceiling is locked at 70; the operating limit below it is a setting, so
+  // the claw can be brought up gently while it is being calibrated.
   shared.arm = echo::clampArm(arm);
-  shared.grip = echo::clampGrip(grip);
+  shared.grip = echo::clampJoint(grip, shared.tuning.gripMaxDeg);
   shared.dirty = true;
   portEXIT_CRITICAL(&sharedMux);
 }
 
-void loadConfig() {
-  prefs.begin("echo", true);
-  const float threshold = prefs.getFloat("thr", THRESHOLD_C_DEFAULT);
-  const uint32_t telemetryMs = prefs.getUInt("telMs", TELEMETRY_MS_DEFAULT);
-  const uint32_t logMs = prefs.getUInt("logMs", LOG_MS_DEFAULT);
-  const int turnPct = prefs.getInt("turn", TURN_PCT_DEFAULT);
-  const int rampStep = prefs.getInt("rStep", RAMP_STEP_DEFAULT);
-  const uint32_t rampMs = prefs.getUInt("rMs", RAMP_MS_DEFAULT);
-  const int brakePct = prefs.getInt("brk", BRAKE_PCT_DEFAULT);
-  const uint32_t coastMs = prefs.getUInt("coast", COAST_MS_DEFAULT);
-  const int servoStep = prefs.getInt("sStep", SERVO_STEP_DEFAULT);
-  const bool alertEnabled = prefs.getBool("alert", true);
-  const String url = prefs.getString("url", ECHO_ALERT_URL);
-  prefs.end();
+// ---- tuning ---------------------------------------------------------------
+// One block for everything adjustable at runtime. The dashboard writes it on
+// echo/config, the device clamps it, stores it in NVS and echoes it back.
 
-  char urlBuf[ALERT_URL_MAX];
-  snprintf(urlBuf, sizeof(urlBuf), "%s", url.c_str());
-
-  portENTER_CRITICAL(&sharedMux);
-  shared.thresholdC = threshold;
-  shared.telemetryMs = telemetryMs < 250 ? 250 : telemetryMs;
-  shared.logMs = logMs < 250 ? 250 : logMs;
-  shared.turnPct = turnPct < 0 ? 0 : (turnPct > 200 ? 200 : turnPct);
-  shared.rampStep = rampStep < 1 ? 1 : (rampStep > 100 ? 100 : rampStep);
-  shared.rampMs = rampMs < 5 ? 5 : (rampMs > 200 ? 200 : rampMs);
-  shared.brakePct = brakePct < 0 ? 0 : (brakePct > 100 ? 100 : brakePct);
-  shared.coastMs = coastMs > COAST_MS_MAX ? COAST_MS_MAX : coastMs;
-  shared.servoStep = servoStep < 1 ? 1 : (servoStep > SERVO_STEP_MAX ? SERVO_STEP_MAX : servoStep);
-  shared.coastUntil = 0;
-  shared.alertEnabled = alertEnabled;
-  memcpy(shared.alertUrl, urlBuf, sizeof(urlBuf));
-  portEXIT_CRITICAL(&sharedMux);
+void clampTuning(Tuning& t) {
+  t.telemetryMs = t.telemetryMs < 250 ? 250 : t.telemetryMs;
+  t.logMs = t.logMs < 250 ? 250 : t.logMs;
+  t.turnPct = t.turnPct < 0 ? 0 : (t.turnPct > 200 ? 200 : t.turnPct);
+  t.rampStep = t.rampStep < 1 ? 1 : (t.rampStep > 100 ? 100 : t.rampStep);
+  t.rampMs = t.rampMs < 5 ? 5 : (t.rampMs > 200 ? 200 : t.rampMs);
+  t.brakePct = t.brakePct < 0 ? 0 : (t.brakePct > 100 ? 100 : t.brakePct);
+  t.brakeMs = t.brakeMs > BRAKE_MS_MAX ? BRAKE_MS_MAX : t.brakeMs;
+  t.coastMs = t.coastMs > COAST_MS_MAX ? COAST_MS_MAX : t.coastMs;
+  t.armStepDeg = t.armStepDeg < 1 ? 1 : (t.armStepDeg > JOINT_STEP_MAX ? JOINT_STEP_MAX : t.armStepDeg);
+  t.gripStepDeg =
+      t.gripStepDeg < 1 ? 1 : (t.gripStepDeg > JOINT_STEP_MAX ? JOINT_STEP_MAX : t.gripStepDeg);
+  t.jointTickMs =
+      t.jointTickMs < 10 ? 10 : (t.jointTickMs > JOINT_TICK_MS_MAX ? JOINT_TICK_MS_MAX : t.jointTickMs);
+  t.armInterpMs = t.armInterpMs > JOINT_INTERP_MS_MAX ? JOINT_INTERP_MS_MAX : t.armInterpMs;
+  t.gripInterpMs = t.gripInterpMs > JOINT_INTERP_MS_MAX ? JOINT_INTERP_MS_MAX : t.gripInterpMs;
+  t.keepaliveMs = t.keepaliveMs < 50 ? 50 : (t.keepaliveMs > KEEPALIVE_MS_MAX ? KEEPALIVE_MS_MAX : t.keepaliveMs);
+  t.cmdTimeoutMs = t.cmdTimeoutMs < CMD_TIMEOUT_MS_MIN
+                       ? CMD_TIMEOUT_MS_MIN
+                       : (t.cmdTimeoutMs > CMD_TIMEOUT_MS_MAX ? CMD_TIMEOUT_MS_MAX : t.cmdTimeoutMs);
+  // 70 is the mechanical stop of the claw, so the ceiling stays locked there.
+  t.gripMaxDeg = t.gripMaxDeg < 1
+                     ? 1
+                     : (t.gripMaxDeg > echo::GRIP_HARD_MAX_DEG ? echo::GRIP_HARD_MAX_DEG
+                                                               : t.gripMaxDeg);
+  t.armMinUs = t.armMinUs < SERVO_TRIM_MIN ? SERVO_TRIM_MIN : (t.armMinUs > 1500 ? 1500 : t.armMinUs);
+  t.armMaxUs = t.armMaxUs < 1500 ? 1500 : (t.armMaxUs > SERVO_TRIM_MAX ? SERVO_TRIM_MAX : t.armMaxUs);
+  t.gripMinUs = t.gripMinUs < SERVO_TRIM_MIN ? SERVO_TRIM_MIN : (t.gripMinUs > 1500 ? 1500 : t.gripMinUs);
+  t.gripMaxUs = t.gripMaxUs < 800 ? 800 : (t.gripMaxUs > SERVO_TRIM_MAX ? SERVO_TRIM_MAX : t.gripMaxUs);
+  // A span that runs backwards would invert the joint.
+  if (t.armMaxUs - t.armMinUs < 200) t.armMaxUs = t.armMinUs + 200;
+  if (t.gripMaxUs - t.gripMinUs < 200) t.gripMaxUs = t.gripMinUs + 200;
+  t.alertCooldownMs =
+      t.alertCooldownMs > ALERT_COOLDOWN_MS_MAX ? ALERT_COOLDOWN_MS_MAX : t.alertCooldownMs;
+  t.staRebootSec = t.staRebootSec > STA_REBOOT_SEC_MAX ? STA_REBOOT_SEC_MAX : t.staRebootSec;
+  t.apSsid[AP_SSID_MAX - 1] = '\0';
+  t.apPass[AP_PASS_MAX - 1] = '\0';
+  t.alertUrl[ALERT_URL_MAX - 1] = '\0';
+  if (t.apSsid[0] == '\0') snprintf(t.apSsid, sizeof(t.apSsid), "%s", AP_SSID);
+  if (t.apPass[0] == '\0') snprintf(t.apPass, sizeof(t.apPass), "%s", ECHO_AP_PASS);
 }
 
-void saveConfig() {
-  const Shared s = snapshot();
+void tuningSave(const Tuning& t) {
   prefs.begin("echo", false);
-  prefs.putFloat("thr", s.thresholdC);
-  prefs.putUInt("telMs", s.telemetryMs);
-  prefs.putUInt("logMs", s.logMs);
-  prefs.putInt("turn", s.turnPct);
-  prefs.putInt("rStep", s.rampStep);
-  prefs.putUInt("rMs", s.rampMs);
-  prefs.putInt("brk", s.brakePct);
-  prefs.putUInt("coast", s.coastMs);
-  prefs.putInt("sStep", s.servoStep);
-  prefs.putBool("alert", s.alertEnabled);
-  prefs.putString("url", s.alertUrl);
+  prefs.putFloat("thr", t.thresholdC);
+  prefs.putUInt("telMs", t.telemetryMs);
+  prefs.putUInt("logMs", t.logMs);
+  prefs.putInt("turn", t.turnPct);
+  prefs.putInt("rStep", t.rampStep);
+  prefs.putUInt("rMs", t.rampMs);
+  prefs.putInt("brk", t.brakePct);
+  prefs.putUInt("brkMs", t.brakeMs);
+  prefs.putUInt("coast", t.coastMs);
+  prefs.putInt("aStep", t.armStepDeg);
+  prefs.putInt("gStep", t.gripStepDeg);
+  prefs.putUInt("jTick", t.jointTickMs);
+  prefs.putUInt("aInt", t.armInterpMs);
+  prefs.putUInt("gInt", t.gripInterpMs);
+  prefs.putUInt("kaMs", t.keepaliveMs);
+  prefs.putUInt("cmdTo", t.cmdTimeoutMs);
+  prefs.putInt("gMax", t.gripMaxDeg);
+  prefs.putInt("aMin", t.armMinUs);
+  prefs.putInt("aMax", t.armMaxUs);
+  prefs.putInt("gMin", t.gripMinUs);
+  prefs.putInt("gMaxU", t.gripMaxUs);
+  prefs.putUInt("aCool", t.alertCooldownMs);
+  prefs.putUInt("staLost", t.staRebootSec);
+  prefs.putBool("alert", t.alertEnabled);
+  prefs.putString("apSsid", t.apSsid);
+  prefs.putString("apPass", t.apPass);
+  prefs.putString("url", t.alertUrl);
   prefs.end();
+}
+
+void tuningLoad(Tuning& t) {
+  prefs.begin("echo", true);
+  t.thresholdC = prefs.getFloat("thr", THRESHOLD_C_DEFAULT);
+  t.telemetryMs = prefs.getUInt("telMs", TELEMETRY_MS_DEFAULT);
+  t.logMs = prefs.getUInt("logMs", LOG_MS_DEFAULT);
+  t.turnPct = prefs.getInt("turn", TURN_PCT_DEFAULT);
+  t.rampStep = prefs.getInt("rStep", RAMP_STEP_DEFAULT);
+  t.rampMs = prefs.getUInt("rMs", RAMP_MS_DEFAULT);
+  t.brakePct = prefs.getInt("brk", BRAKE_PCT_DEFAULT);
+  t.brakeMs = prefs.getUInt("brkMs", BRAKE_MS_DEFAULT);
+  t.coastMs = prefs.getUInt("coast", COAST_MS_DEFAULT);
+  t.armStepDeg = prefs.getInt("aStep", JOINT_STEP_DEFAULT);
+  t.gripStepDeg = prefs.getInt("gStep", JOINT_STEP_DEFAULT);
+  t.jointTickMs = prefs.getUInt("jTick", JOINT_TICK_MS_DEFAULT);
+  t.armInterpMs = prefs.getUInt("aInt", JOINT_INTERP_MS_DEFAULT);
+  t.gripInterpMs = prefs.getUInt("gInt", JOINT_INTERP_MS_DEFAULT);
+  t.keepaliveMs = prefs.getUInt("kaMs", KEEPALIVE_MS_DEFAULT);
+  t.cmdTimeoutMs = prefs.getUInt("cmdTo", CMD_TIMEOUT_MS_DEFAULT);
+  t.gripMaxDeg = prefs.getInt("gMax", GRIP_MAX_DEG_DEFAULT);
+  t.armMinUs = prefs.getInt("aMin", ARM_MIN_US_DEFAULT);
+  t.armMaxUs = prefs.getInt("aMax", ARM_MAX_US_DEFAULT);
+  t.gripMinUs = prefs.getInt("gMin", GRIP_MIN_US_DEFAULT);
+  t.gripMaxUs = prefs.getInt("gMaxU", GRIP_MAX_US_DEFAULT);
+  t.alertCooldownMs = prefs.getUInt("aCool", ALERT_COOLDOWN_MS_DEFAULT);
+  t.staRebootSec = prefs.getUInt("staLost", STA_REBOOT_SEC_DEFAULT);
+  t.alertEnabled = prefs.getBool("alert", true);
+  const String apSsid = prefs.getString("apSsid", AP_SSID);
+  const String apPass = prefs.getString("apPass", ECHO_AP_PASS);
+  const String url = prefs.getString("url", ECHO_ALERT_URL);
+  prefs.end();
+  snprintf(t.apSsid, sizeof(t.apSsid), "%s", apSsid.c_str());
+  snprintf(t.apPass, sizeof(t.apPass), "%s", apPass.c_str());
+  snprintf(t.alertUrl, sizeof(t.alertUrl), "%s", url.c_str());
+  clampTuning(t);
+}
+
+bool sameTuning(const Tuning& a, const Tuning& b) {
+  return a.thresholdC == b.thresholdC && a.telemetryMs == b.telemetryMs && a.logMs == b.logMs &&
+         a.turnPct == b.turnPct && a.rampStep == b.rampStep && a.rampMs == b.rampMs &&
+         a.brakePct == b.brakePct && a.brakeMs == b.brakeMs && a.coastMs == b.coastMs &&
+         a.armStepDeg == b.armStepDeg && a.gripStepDeg == b.gripStepDeg &&
+         a.jointTickMs == b.jointTickMs && a.armInterpMs == b.armInterpMs &&
+         a.gripInterpMs == b.gripInterpMs && a.keepaliveMs == b.keepaliveMs &&
+         a.cmdTimeoutMs == b.cmdTimeoutMs && a.gripMaxDeg == b.gripMaxDeg &&
+         a.armMinUs == b.armMinUs && a.armMaxUs == b.armMaxUs && a.gripMinUs == b.gripMinUs &&
+         a.gripMaxUs == b.gripMaxUs && a.alertCooldownMs == b.alertCooldownMs &&
+         a.staRebootSec == b.staRebootSec && a.alertEnabled == b.alertEnabled &&
+         strcmp(a.apSsid, b.apSsid) == 0 && strcmp(a.apPass, b.apPass) == 0 &&
+         strcmp(a.alertUrl, b.alertUrl) == 0;
+}
+
+// Overloads on the target type keep tuningFromJson to one readable line per field.
+void readNum(JsonVariantConst body, const char* key, float& out) {
+  const JsonVariantConst value = body[key];
+  if (value.is<float>()) out = value.as<float>();
+}
+
+void readNum(JsonVariantConst body, const char* key, int& out) {
+  const JsonVariantConst value = body[key];
+  if (value.is<long long>()) out = static_cast<int>(value.as<long long>());
+}
+
+void readNum(JsonVariantConst body, const char* key, uint32_t& out) {
+  const JsonVariantConst value = body[key];
+  if (value.is<long long>()) out = static_cast<uint32_t>(value.as<long long>());
+}
+
+void readBool(JsonVariantConst body, const char* key, bool& out) {
+  const JsonVariantConst value = body[key];
+  if (value.is<bool>()) out = value.as<bool>();
+}
+
+void readStr(JsonVariantConst body, const char* key, char* out, size_t size) {
+  const JsonVariantConst value = body[key];
+  if (value.is<const char*>()) snprintf(out, size, "%s", value.as<const char*>());
+}
+
+void tuningFromJson(JsonVariantConst body, Tuning& t) {
+  readNum(body, "thresholdC", t.thresholdC);
+  readNum(body, "telemetryMs", t.telemetryMs);
+  readNum(body, "logMs", t.logMs);
+  readNum(body, "turnPct", t.turnPct);
+  readNum(body, "rampStep", t.rampStep);
+  readNum(body, "rampMs", t.rampMs);
+  readNum(body, "brakePct", t.brakePct);
+  readNum(body, "brakeMs", t.brakeMs);
+  readNum(body, "coastMs", t.coastMs);
+  readNum(body, "armStepDeg", t.armStepDeg);
+  readNum(body, "gripStepDeg", t.gripStepDeg);
+  readNum(body, "jointTickMs", t.jointTickMs);
+  readNum(body, "armInterpMs", t.armInterpMs);
+  readNum(body, "gripInterpMs", t.gripInterpMs);
+  readNum(body, "keepaliveMs", t.keepaliveMs);
+  readNum(body, "cmdTimeoutMs", t.cmdTimeoutMs);
+  readNum(body, "gripMaxDeg", t.gripMaxDeg);
+  readNum(body, "armMinUs", t.armMinUs);
+  readNum(body, "armMaxUs", t.armMaxUs);
+  readNum(body, "gripMinUs", t.gripMinUs);
+  readNum(body, "gripMaxUs", t.gripMaxUs);
+  readNum(body, "alertCooldownMs", t.alertCooldownMs);
+  readNum(body, "staRebootSec", t.staRebootSec);
+  readBool(body, "alertEnabled", t.alertEnabled);
+  readStr(body, "apSsid", t.apSsid, sizeof(t.apSsid));
+  readStr(body, "apPass", t.apPass, sizeof(t.apPass));
+  readStr(body, "alertUrl", t.alertUrl, sizeof(t.alertUrl));
+  clampTuning(t);
+}
+
+void tuningToJson(JsonDocument& doc, const Tuning& t) {
+  doc["thresholdC"] = t.thresholdC;
+  doc["telemetryMs"] = t.telemetryMs;
+  doc["logMs"] = t.logMs;
+  doc["turnPct"] = t.turnPct;
+  doc["rampStep"] = t.rampStep;
+  doc["rampMs"] = t.rampMs;
+  doc["brakePct"] = t.brakePct;
+  doc["brakeMs"] = t.brakeMs;
+  doc["coastMs"] = t.coastMs;
+  doc["armStepDeg"] = t.armStepDeg;
+  doc["gripStepDeg"] = t.gripStepDeg;
+  doc["jointTickMs"] = t.jointTickMs;
+  doc["armInterpMs"] = t.armInterpMs;
+  doc["gripInterpMs"] = t.gripInterpMs;
+  doc["keepaliveMs"] = t.keepaliveMs;
+  doc["cmdTimeoutMs"] = t.cmdTimeoutMs;
+  doc["gripMaxDeg"] = t.gripMaxDeg;
+  doc["armMinUs"] = t.armMinUs;
+  doc["armMaxUs"] = t.armMaxUs;
+  doc["gripMinUs"] = t.gripMinUs;
+  doc["gripMaxUs"] = t.gripMaxUs;
+  doc["alertCooldownMs"] = t.alertCooldownMs;
+  doc["staRebootSec"] = t.staRebootSec;
+  doc["alertEnabled"] = t.alertEnabled;
+  doc["apSsid"] = t.apSsid;
+  doc["apPass"] = t.apPass;
+  doc["alertUrl"] = t.alertUrl;
+}
+
+void loadConfig() {
+  Tuning t = shared.tuning;  // starts from the defaults the struct carries
+  tuningLoad(t);
+  portENTER_CRITICAL(&sharedMux);
+  shared.tuning = t;
+  shared.coastUntil = 0;
+  shared.brakeUntil = 0;
+  portEXIT_CRITICAL(&sharedMux);
 }
 
 // Config arrives on echo/config (retained), so the device picks up the last values
 // as soon as it subscribes. NVS is written only when something actually changed.
 void applyConfig(JsonVariantConst body) {
-  const Shared cur = snapshot();
+  // A factory reset clears NVS and restarts; the retained config that arrives on the
+  // way out must not write those keys back.
+  if (resetInProgress) return;
 
-  float threshold = cur.thresholdC;
-  uint32_t telemetryMs = cur.telemetryMs;
-  uint32_t logMs = cur.logMs;
-  int turnPct = cur.turnPct;
-  int rampStep = cur.rampStep;
-  uint32_t rampMs = cur.rampMs;
-  int brakePct = cur.brakePct;
-  uint32_t coastMs = cur.coastMs;
-  int servoStep = cur.servoStep;
-  bool alertEnabled = cur.alertEnabled;
-  char url[ALERT_URL_MAX];
-  snprintf(url, sizeof(url), "%s", cur.alertUrl);
+  // WiFi and system keys travel on the same topic but live outside Tuning: the WiFi
+  // password must never be echoed in state, telemetry or the retained config copy.
+  if (body["reboot"] | false) rebootPending = true;
+  if (body["reset"] | false) resetPending = true;
+  const char* wifiSsid = body["wifiSsid"] | "";
+  if (wifiSsid[0]) requestWifiJoin(wifiSsid, body["wifiPass"] | "");
+
+  const Shared cur = snapshot();
+  Tuning next = cur.tuning;
   uint32_t epoch = 0;
 
-  const JsonVariantConst thresholdJson = body["thresholdC"];
-  const JsonVariantConst telemetryJson = body["telemetryMs"];
-  const JsonVariantConst logJson = body["logMs"];
-  const JsonVariantConst turnJson = body["turnPct"];
-  const JsonVariantConst rampStepJson = body["rampStep"];
-  const JsonVariantConst rampMsJson = body["rampMs"];
-  const JsonVariantConst brakeJson = body["brakePct"];
-  const JsonVariantConst coastJson = body["coastMs"];
-  const JsonVariantConst servoStepJson = body["servoStep"];
-  const JsonVariantConst alertJson = body["alertEnabled"];
-  const JsonVariantConst urlJson = body["alertUrl"];
   const JsonVariantConst epochJson = body["epoch"];
-
-  // is<float>/is<long long> accept any JSON number, so 50 and 50.5 both work and a
-  // 32-bit epoch above INT32_MAX is not rejected.
-  if (thresholdJson.is<float>()) threshold = thresholdJson.as<float>();
-  if (telemetryJson.is<long long>()) telemetryMs = telemetryJson.as<uint32_t>();
-  if (logJson.is<long long>()) logMs = logJson.as<uint32_t>();
-  if (turnJson.is<long long>()) turnPct = turnJson.as<int>();
-  if (rampStepJson.is<long long>()) rampStep = rampStepJson.as<int>();
-  if (rampMsJson.is<long long>()) rampMs = rampMsJson.as<uint32_t>();
-  if (brakeJson.is<long long>()) brakePct = brakeJson.as<int>();
-  if (coastJson.is<long long>()) coastMs = coastJson.as<uint32_t>();
-  if (servoStepJson.is<long long>()) servoStep = servoStepJson.as<int>();
-  if (alertJson.is<bool>()) alertEnabled = alertJson.as<bool>();
-  if (urlJson.is<const char*>()) snprintf(url, sizeof(url), "%s", urlJson.as<const char*>());
   // Refuse implausible epochs: 1.6e9 is 2020-09, anything less means a bad client.
   if (epochJson.is<long long>() && epochJson.as<uint32_t>() > 1600000000u) {
     epoch = epochJson.as<uint32_t>();
   }
 
-  telemetryMs = telemetryMs < 250 ? 250 : telemetryMs;
-  logMs = logMs < 250 ? 250 : logMs;
-  turnPct = turnPct < 0 ? 0 : (turnPct > 200 ? 200 : turnPct);
-  rampStep = rampStep < 1 ? 1 : (rampStep > 100 ? 100 : rampStep);
-  rampMs = rampMs < 5 ? 5 : (rampMs > 200 ? 200 : rampMs);
-  brakePct = brakePct < 0 ? 0 : (brakePct > 100 ? 100 : brakePct);
-  coastMs = coastMs > COAST_MS_MAX ? COAST_MS_MAX : coastMs;
-  servoStep = servoStep < 1 ? 1 : (servoStep > SERVO_STEP_MAX ? SERVO_STEP_MAX : servoStep);
-
-  const bool changed = threshold != cur.thresholdC || telemetryMs != cur.telemetryMs ||
-                       logMs != cur.logMs || turnPct != cur.turnPct ||
-                       rampStep != cur.rampStep || rampMs != cur.rampMs ||
-                       brakePct != cur.brakePct || coastMs != cur.coastMs ||
-                       servoStep != cur.servoStep || alertEnabled != cur.alertEnabled ||
-                       strcmp(url, cur.alertUrl) != 0;
+  tuningFromJson(body, next);
 
   portENTER_CRITICAL(&sharedMux);
-  shared.thresholdC = threshold;
-  shared.telemetryMs = telemetryMs;
-  shared.logMs = logMs;
-  shared.turnPct = turnPct;
-  shared.rampStep = rampStep;
-  shared.rampMs = rampMs;
-  shared.brakePct = brakePct;
-  shared.coastMs = coastMs;
-  shared.servoStep = servoStep;
-  shared.alertEnabled = alertEnabled;
-  memcpy(shared.alertUrl, url, sizeof(url));
+  shared.tuning = next;
   if (epoch) shared.pendingEpoch = epoch;
   portEXIT_CRITICAL(&sharedMux);
 
-  if (changed) {
-    saveConfig();
-    Serial.printf("[cfg] threshold=%.1f telemetry=%lu log=%lu turn=%d rStep=%d rMs=%lu brk=%d coast=%lu servoStep=%d alert=%d\n",
-                  threshold, static_cast<unsigned long>(telemetryMs),
-                  static_cast<unsigned long>(logMs), turnPct, rampStep,
-                  static_cast<unsigned long>(rampMs), brakePct,
-                  static_cast<unsigned long>(coastMs), servoStep, alertEnabled ? 1 : 0);
-  }
+  if (sameTuning(next, cur.tuning)) return;
+  tuningSave(next);
+  // Push the new values out in echo/state on the next pass instead of waiting for the
+  // 5 s heartbeat, so the dashboard sees its own save land.
+  portENTER_CRITICAL(&sharedMux);
+  shared.dirty = true;
+  portEXIT_CRITICAL(&sharedMux);
+  Serial.printf("[cfg] thr=%.1f tel=%lu log=%lu turn=%d rStep=%d rMs=%lu brk=%d/%lums coast=%lu "
+                "armStep=%d gripStep=%d tick=%lu interp=%lu/%lu ka=%lu cmdTo=%lu gMax=%d "
+                "us=%d/%d/%d/%d aCool=%lu staLost=%lu alert=%d\n",
+                next.thresholdC, static_cast<unsigned long>(next.telemetryMs),
+                static_cast<unsigned long>(next.logMs), next.turnPct, next.rampStep,
+                static_cast<unsigned long>(next.rampMs), next.brakePct,
+                static_cast<unsigned long>(next.brakeMs), static_cast<unsigned long>(next.coastMs),
+                next.armStepDeg, next.gripStepDeg, static_cast<unsigned long>(next.jointTickMs),
+                static_cast<unsigned long>(next.armInterpMs),
+                static_cast<unsigned long>(next.gripInterpMs),
+                static_cast<unsigned long>(next.keepaliveMs),
+                static_cast<unsigned long>(next.cmdTimeoutMs), next.gripMaxDeg, next.armMinUs,
+                next.armMaxUs, next.gripMinUs, next.gripMaxUs,
+                static_cast<unsigned long>(next.alertCooldownMs),
+                static_cast<unsigned long>(next.staRebootSec), next.alertEnabled ? 1 : 0);
 }
 
 String statusJson() {
@@ -466,7 +767,14 @@ String statusJson() {
   JsonDocument doc;
   doc["uptimeMs"] = now;
   doc["rssi"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
-  doc["ip"] = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  const bool sta = WiFi.status() == WL_CONNECTED;
+  doc["apMode"] = apMode;
+  doc["staUp"] = sta;
+  doc["staSsid"] = staSsid;
+  doc["apSsid"] = state.tuning.apSsid;
+  doc["apIp"] = apMode ? WiFi.softAPIP().toString() : String("");
+  doc["ip"] = sta ? WiFi.localIP().toString()
+                  : (apMode ? WiFi.softAPIP().toString() : String(""));
   doc["mdns"] = mdnsStarted ? String(MDNS_HOST) + ".local" : "";
   doc["mqtt"] = state.mqttConnected;
   doc["heap"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
@@ -478,16 +786,14 @@ String statusJson() {
   doc["speed"] = state.speed;
   doc["throttle"] = state.throttle;
   doc["steer"] = state.steer;
-  doc["turnPct"] = state.turnPct;
-  doc["rampStep"] = state.rampStep;
-  doc["rampMs"] = state.rampMs;
-  doc["brakePct"] = state.brakePct;
-  doc["coastMs"] = state.coastMs;
   doc["coasting"] = state.coastUntil != 0;
+  doc["braking"] = state.brakeUntil != 0;
   doc["move"] = state.move;
   doc["arm"] = state.arm;
   doc["grip"] = state.grip;
-  doc["servoStep"] = state.servoStep;
+  doc["armPulse"] = state.armPulse;
+  doc["gripPulse"] = state.gripPulse;
+  tuningToJson(doc, state.tuning);
   doc["sdOk"] = state.sdOk;
   doc["i2cOk"] = state.i2cOk;
   doc["logLines"] = state.logLines;
@@ -516,6 +822,9 @@ void handleCommand(JsonVariantConst body, bool probe = false, uint64_t rxUs = 0,
     const Shared cur = snapshot();
     applyJointCommand(body["arm"] | cur.arm, body["grip"] | cur.grip);
   }
+  // Scan results go out on the retained echo/wifi topic, so the dashboard can move the
+  // device to another network without being on the same LAN.
+  if (body["wifiScan"] | false) requestWifiScan();
 }
 
 esp_err_t sendJson(PsychicResponse* response, const String& json, int code = 200) {
@@ -543,6 +852,52 @@ esp_err_t onCommand(PsychicRequest* request, PsychicResponse* response) {
   String out;
   serializeJson(reply, out);
   return sendJson(response, out);
+}
+
+// ---- wifi / system routes -------------------------------------------------
+
+esp_err_t onWifiScan(PsychicRequest*, PsychicResponse* response) {
+  // GET reuses a result that is already cached; POST forces a fresh sweep.
+  if (!scanRunning && !scanReady) requestWifiScan();
+  return sendJson(response, wifiJson());
+}
+
+esp_err_t onWifiScanStart(PsychicRequest*, PsychicResponse* response) {
+  requestWifiScan();
+  return sendJson(response, wifiJson());
+}
+
+esp_err_t onWifiStatus(PsychicRequest*, PsychicResponse* response) {
+  return sendJson(response, wifiJson());
+}
+
+esp_err_t onWifiJoin(PsychicRequest* request, PsychicResponse* response) {
+  JsonDocument doc;
+  if (deserializeJson(doc, request->body()) != DeserializationError::Ok) {
+    return sendJson(response, "{\"error\":\"invalid json\"}", 400);
+  }
+  const char* ssid = doc["ssid"] | "";
+  if (!ssid[0]) return sendJson(response, "{\"error\":\"ssid required\"}", 400);
+  requestWifiJoin(ssid, doc["pass"] | "");
+  return sendJson(response, "{\"ok\":true,\"connecting\":true}");
+}
+
+bool confirmed(PsychicRequest* request) {
+  JsonDocument doc;
+  if (deserializeJson(doc, request->body()) != DeserializationError::Ok) return false;
+  return doc["confirm"] | false;
+}
+
+esp_err_t onReboot(PsychicRequest* request, PsychicResponse* response) {
+  if (!confirmed(request)) return sendJson(response, "{\"error\":\"confirm required\"}", 400);
+  rebootPending = true;
+  return sendJson(response, "{\"ok\":true,\"rebooting\":true}");
+}
+
+esp_err_t onReset(PsychicRequest* request, PsychicResponse* response) {
+  if (!confirmed(request)) return sendJson(response, "{\"error\":\"confirm required\"}", 400);
+  resetPending = true;
+  return sendJson(response, "{\"ok\":true,\"resetting\":true}");
 }
 
 // ---- background worker ----------------------------------------------------
@@ -589,7 +944,7 @@ void postAlert(const char* body) {
 
   char url[ALERT_URL_MAX];
   portENTER_CRITICAL(&sharedMux);
-  memcpy(url, shared.alertUrl, sizeof(url));
+  memcpy(url, shared.tuning.alertUrl, sizeof(url));
   portEXIT_CRITICAL(&sharedMux);
 
   // No pinned CA: the Firebase endpoint is Google-managed and its chain rotates.
@@ -645,19 +1000,13 @@ void publishTelemetry() {
   doc["sdOk"] = s.sdOk;
   doc["logLines"] = s.logLines;
   doc["alert"] = s.alertActive;
-  doc["thresholdC"] = s.thresholdC;
-  doc["alertEnabled"] = s.alertEnabled;
   doc["arm"] = s.arm;
   doc["grip"] = s.grip;
-  doc["telemetryMs"] = s.telemetryMs;
-  doc["logMs"] = s.logMs;
-  doc["turnPct"] = s.turnPct;
-  doc["rampStep"] = s.rampStep;
-  doc["rampMs"] = s.rampMs;
-  doc["brakePct"] = s.brakePct;
-  doc["coastMs"] = s.coastMs;
-  doc["servoStep"] = s.servoStep;
-  doc["alertUrl"] = s.alertUrl;
+  doc["armPulse"] = s.armPulse;
+  doc["gripPulse"] = s.gripPulse;
+  doc["coasting"] = s.coastUntil != 0;
+  doc["braking"] = s.brakeUntil != 0;
+  tuningToJson(doc, s.tuning);
   doc["heap"] = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   doc["rssi"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
   doc["drops"] = jobsDropped;
@@ -674,7 +1023,7 @@ void buildAlertBody(char* out, size_t size, const Shared& s) {
   doc["alert"] = true;
   putFloat(doc, "temperature", s.tObj);
   putFloat(doc, "ambient", s.tAmb);
-  doc["threshold"] = s.thresholdC;
+  doc["threshold"] = s.tuning.thresholdC;
   if (s.rtcIso[0]) doc["rtc"] = s.rtcIso;
   doc["uptimeMs"] = millis();
   serializeJson(doc, out, size);
@@ -685,7 +1034,7 @@ void raiseAlert(const Shared& s) {
   doc["device"] = "echo";
   putFloat(doc, "temperature", s.tObj);
   putFloat(doc, "ambient", s.tAmb);
-  doc["threshold"] = s.thresholdC;
+  doc["threshold"] = s.tuning.thresholdC;
   if (s.rtcIso[0]) doc["rtc"] = s.rtcIso;
   doc["uptimeMs"] = millis();
   String out;
@@ -745,15 +1094,6 @@ void publishState() {
 }
 
 // ---- network --------------------------------------------------------------
-
-void startWifi() {
-  const uint32_t now = millis();
-  if (WiFi.status() == WL_CONNECTED || now - lastWifiAttemptMs < WIFI_RETRY_MS) return;
-  lastWifiAttemptMs = now;
-  WiFi.disconnect();
-  WiFi.begin(ECHO_WIFI_SSID, ECHO_WIFI_PASS);
-  Serial.printf("[wifi] connecting to %s\n", ECHO_WIFI_SSID);
-}
 
 // The server refuses to start without a connected netif, so this runs from loop().
 void startServerOnce() {
@@ -829,14 +1169,167 @@ void attachMqtt() {
   mqtt.connect();
 }
 
-void serviceNetwork() {
-  if (!credentialsSet()) return;  // setup AP was raised once in setup()
+// ---- wifi scan ------------------------------------------------------------
+// WiFi.scanNetworks() blocks for ~2 s, which loop() cannot do, so only the async
+// form is used and the result is polled here. Callers only raise a flag: the scan
+// state is read and written exclusively by loop(), so a request that arrives while a
+// poll is in flight cannot be mistaken for a finished sweep.
 
-  startWifi();
+String wifiJson() {
+  const Shared s = snapshot();
+  const bool up = WiFi.status() == WL_CONNECTED;
+  JsonDocument doc;
+  doc["apMode"] = apMode;
+  doc["staUp"] = up;
+  doc["staSsid"] = staSsid;
+  doc["apSsid"] = s.tuning.apSsid;
+  doc["apIp"] = apMode ? WiFi.softAPIP().toString() : String("");
+  doc["apClients"] = apMode ? WiFi.softAPgetStationNum() : 0;
+  doc["ip"] = up ? WiFi.localIP().toString() : (apMode ? WiFi.softAPIP().toString() : String(""));
+  doc["rssi"] = up ? WiFi.RSSI() : 0;
+  doc["scanning"] = scanRunning;
+  doc["scanFailed"] = scanFailed;
+  doc["mdns"] = mdnsStarted ? String(MDNS_HOST) + ".local" : "";
+  JsonArray nets = doc["networks"].to<JsonArray>();
+  if (scanReady && !scanFailed) {
+    const int n = WiFi.scanComplete();
+    for (int i = 0; i < n && i < 24; i++) {
+      JsonObject o = nets.add<JsonObject>();
+      o["ssid"] = WiFi.SSID(i);
+      o["rssi"] = WiFi.RSSI(i);
+      o["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+    }
+  }
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+// Any task may ask for a scan; loop() performs it.
+void requestWifiScan() { wifiScanRequest = true; }
+
+void finishWifiScan(int16_t count) {
+  scanRunning = false;
+  scanFailed = count < 0;
+  scanReady = true;
+  Serial.printf("[wifi] scan %s, %d networks\n", scanFailed ? "failed" : "done",
+                static_cast<int>(scanFailed ? 0 : count));
+  if (mqtt.connected()) {
+    // Retained: a dashboard that connects later still sees the last scan.
+    mqtt.publish(TOPIC_WIFI, 1, true, wifiJson().c_str(), 0, false);
+  }
+}
+
+void beginWifiScan() {
+  WiFi.scanDelete();
+  scanReady = false;
+  scanFailed = false;
+  scanRunning = true;
+  scanDeadlineMs = millis() + WIFI_SCAN_BUDGET_MS;
+  // The async start returns WIFI_SCAN_RUNNING, a count when it already finished, or
+  // WIFI_SCAN_FAILED (-2) when the driver refused to start.
+  const int16_t rc = WiFi.scanNetworks(true, true);
+  if (rc != WIFI_SCAN_RUNNING) finishWifiScan(rc);
+}
+
+void serviceWifiScan() {
+  if (wifiScanRequest) {
+    wifiScanRequest = false;
+    if (!scanRunning) beginWifiScan();
+  }
+  if (!scanRunning) return;
+  const int16_t rc = WiFi.scanComplete();
+  if (rc == WIFI_SCAN_RUNNING) {
+    // The driver's own timeout is 60 s; a UI tap must not sit on a spinner that long.
+    if (static_cast<int32_t>(millis() - scanDeadlineMs) < 0) return;
+    finishWifiScan(WIFI_SCAN_FAILED);
+    return;
+  }
+  finishWifiScan(rc);
+}
+
+// Requests from HTTP or MQTT are parked in flags and carried out here, so the reply
+// reaches the caller before the network or the chip goes away.
+void serviceDeferred() {
+  if (wifiJoinPending) {
+    char ssid[WIFI_SSID_MAX];
+    char pass[WIFI_PASS_MAX];
+    portENTER_CRITICAL(&sharedMux);
+    wifiJoinPending = false;
+    memcpy(ssid, pendingSsid, sizeof(ssid));
+    memcpy(pass, pendingPass, sizeof(pass));
+    portEXIT_CRITICAL(&sharedMux);
+    if (ssid[0]) {
+      snprintf(staSsid, sizeof(staSsid), "%s", ssid);
+      snprintf(staPass, sizeof(staPass), "%s", pass);
+      wifiSave();
+      staLostSince = 0;
+      lastWifiAttemptMs = 0;  // serviceNetwork() starts the attempt on this pass
+      Serial.printf("[wifi] switching to %s\n", staSsid);
+    }
+  }
+
+  if (resetPending) {
+    resetPending = false;
+    resetInProgress = true;
+    Serial.println("[sys] factory reset, clearing NVS");
+    prefs.begin("echo", false);
+    prefs.clear();
+    prefs.end();
+    // echo/config is retained on the broker, so overwrite it with the defaults first
+    // or the old tuning comes straight back on the next connect.
+    if (mqtt.connected()) {
+      const Tuning def;
+      JsonDocument doc;
+      tuningToJson(doc, def);
+      String out;
+      serializeJson(doc, out);
+      // Retained, so the old tuning cannot come back from the broker on the next
+      // connect and undo the reset. publish() with async=false blocks until it is
+      // handed to the socket, so the restart can follow immediately.
+      mqtt.publish(TOPIC_CONFIG, 1, true, out.c_str(), 0, false);
+    }
+    rebootPending = true;
+  }
+
+  if (rebootPending) {
+    rebootPending = false;
+    Serial.println("[sys] rebooting");
+    Serial.flush();
+    delay(50);
+    ESP.restart();
+  }
+}
+
+void serviceNetwork() {
+  const uint32_t now = millis();
   if (WiFi.status() == WL_CONNECTED) {
     if (!networkUp) Serial.printf("[wifi] connected ip=%s\n", WiFi.localIP().toString().c_str());
     networkUp = true;
+    staUp = true;
+    staLostSince = 0;
     attachMqtt();
+    return;
+  }
+
+  staUp = false;
+  networkUp = false;
+  if (!staConfigured()) return;
+  if (staLostSince == 0) staLostSince = now;
+
+  // A connect attempt mid-sweep leaves the scan unfinished, so the retry waits.
+  if (!scanRunning && now - lastWifiAttemptMs >= WIFI_RETRY_MS) {
+    lastWifiAttemptMs = now;
+    WiFi.begin(staSsid, staPass);
+    Serial.printf("[wifi] connecting to %s\n", staSsid);
+  }
+  // Only a reboot can raise the AP, so a dead link past the grace period restarts into
+  // the boot path, which then decides between STA and setup AP. Someone using the setup
+  // page holds it off -- otherwise the device would reboot underneath them every cycle.
+  if (shared.tuning.staRebootSec > 0 && now - staLostSince > shared.tuning.staRebootSec * 1000UL &&
+      (!apMode || WiFi.softAPgetStationNum() == 0)) {
+    Serial.println("[wifi] STA down past the grace period, restarting");
+    rebootPending = true;
   }
 }
 
@@ -849,9 +1342,9 @@ void ramp() {
   int brake;
   uint32_t interval;
   portENTER_CRITICAL(&sharedMux);
-  step = shared.rampStep;
-  brake = shared.brakePct;
-  interval = shared.rampMs;
+  step = shared.tuning.rampStep;
+  brake = shared.tuning.brakePct;
+  interval = shared.tuning.rampMs;
   portEXIT_CRITICAL(&sharedMux);
 
   if (now - lastRampMs < interval) return;
@@ -859,32 +1352,55 @@ void ramp() {
 
   echo::Motors next;
   bool changed = false;
+  bool force = false;
   portENTER_CRITICAL(&sharedMux);
   if (shared.coastUntil != 0 && static_cast<int32_t>(now - shared.coastUntil) >= 0) {
-    shared.target = {0, 0};
+    // The glide window closed: brake by driving the wheels the other way instead of
+    // just cutting the drive. The counter value is applied in one go because ramping
+    // toward it spends most of the window crossing zero, which is not a brake.
     shared.coastUntil = 0;
+    const echo::Motors counter = echo::brakeTargetFor(shared.actual, shared.tuning.brakePct);
+    if (shared.tuning.brakeMs > 0 && (counter.left || counter.right)) {
+      shared.brakeTarget = counter;
+      shared.brakeUntil = now + shared.tuning.brakeMs;
+      shared.target = counter;
+      shared.actual = counter;
+      next = counter;
+      force = true;
+    } else {
+      shared.target = {0, 0};
+    }
     memcpy(shared.move, "stop", 5);
     shared.dirty = true;
   }
-  const int leftStep = echo::decelStep(shared.actual.left, shared.target.left, step, brake);
-  const int rightStep = echo::decelStep(shared.actual.right, shared.target.right, step, brake);
-  next.left = echo::stepToward(shared.actual.left, shared.target.left, leftStep);
-  next.right = echo::stepToward(shared.actual.right, shared.target.right, rightStep);
-  if (next.left != shared.actual.left || next.right != shared.actual.right) {
-    shared.actual = next;
-    changed = true;
+  if (shared.brakeUntil != 0 && static_cast<int32_t>(now - shared.brakeUntil) >= 0) {
+    // Counter-drive finished: the ramp brings the wheels back to zero.
+    shared.brakeUntil = 0;
+    shared.target = {0, 0};
+    shared.dirty = true;
+  }
+  if (!force) {
+    const int leftStep = echo::decelStep(shared.actual.left, shared.target.left, step, brake);
+    const int rightStep = echo::decelStep(shared.actual.right, shared.target.right, step, brake);
+    next.left = echo::stepToward(shared.actual.left, shared.target.left, leftStep);
+    next.right = echo::stepToward(shared.actual.right, shared.target.right, rightStep);
+    if (next.left != shared.actual.left || next.right != shared.actual.right) {
+      shared.actual = next;
+      changed = true;
+    }
   }
   portEXIT_CRITICAL(&sharedMux);
 
-  if (changed) driveMotors(next);
+  if (changed || force) driveMotors(next);
 }
 
 void safetyStop() {
   portENTER_CRITICAL(&sharedMux);
   const bool moving = shared.target.left != 0 || shared.target.right != 0;
-  if (moving && echo::commandExpired(millis(), shared.lastCommand, CMD_TIMEOUT_MS)) {
+  if (moving && echo::commandExpired(millis(), shared.lastCommand, shared.tuning.cmdTimeoutMs)) {
     shared.target = {0, 0};
     shared.coastUntil = 0;  // fail-safe: no glide after a lost link
+    shared.brakeUntil = 0;  // and no reverse pulse either
     memcpy(shared.move, "stop", 5);
     shared.dirty = true;  // act once: target is already zero on the next pass
   }
@@ -892,19 +1408,33 @@ void safetyStop() {
 }
 
 void serviceServos() {
-  int arm, grip;
+  int arm, grip, armMin, armMax, gripMin, gripMax;
   portENTER_CRITICAL(&sharedMux);
   arm = shared.arm;
   grip = shared.grip;
+  armMin = shared.tuning.armMinUs;
+  armMax = shared.tuning.armMaxUs;
+  gripMin = shared.tuning.gripMinUs;
+  gripMax = shared.tuning.gripMaxUs;
   portEXIT_CRITICAL(&sharedMux);
 
-  if (arm != servoArmApplied) {
-    writeServo(PIN_SERVO_ARM, arm, echo::ARM_MAX_DEG);
+  if (arm != servoArmApplied || armMin != servoArmMinUs || armMax != servoArmMaxUs) {
+    const int pulse = writeServo(PIN_SERVO_ARM, arm, echo::ARM_HARD_MAX_DEG, armMin, armMax);
+    portENTER_CRITICAL(&sharedMux);
+    shared.armPulse = pulse;
+    portEXIT_CRITICAL(&sharedMux);
     servoArmApplied = arm;
+    servoArmMinUs = armMin;
+    servoArmMaxUs = armMax;
   }
-  if (grip != servoGripApplied) {
-    writeServo(PIN_SERVO_GRIP, grip, echo::GRIP_MAX_DEG);
+  if (grip != servoGripApplied || gripMin != servoGripMinUs || gripMax != servoGripMaxUs) {
+    const int pulse = writeServo(PIN_SERVO_GRIP, grip, echo::GRIP_HARD_MAX_DEG, gripMin, gripMax);
+    portENTER_CRITICAL(&sharedMux);
+    shared.gripPulse = pulse;
+    portEXIT_CRITICAL(&sharedMux);
     servoGripApplied = grip;
+    servoGripMinUs = gripMin;
+    servoGripMaxUs = gripMax;
   }
 }
 
@@ -928,7 +1458,7 @@ void serviceClock() {
 void serviceSensors() {
   const Shared cfg = snapshot();
   const uint32_t now = millis();
-  if (now - lastSampleMs < cfg.telemetryMs) return;
+  if (now - lastSampleMs < cfg.tuning.telemetryMs) return;
   lastSampleMs = now;
 
   float tObj = NAN;
@@ -956,7 +1486,8 @@ void serviceSensors() {
   }
 
   const bool alert = !isnan(tObj) &&
-                     echo::crossedThreshold(tObj, cfg.thresholdC, THRESHOLD_HYSTERESIS_C, alertLatched);
+                     echo::crossedThreshold(tObj, cfg.tuning.thresholdC, THRESHOLD_HYSTERESIS_C,
+                                            alertLatched);
 
   portENTER_CRITICAL(&sharedMux);
   shared.tObj = tObj;
@@ -967,12 +1498,17 @@ void serviceSensors() {
   shared.alertActive = alertLatched;
   portEXIT_CRITICAL(&sharedMux);
 
-  if (alert && cfg.alertEnabled) {
-    Serial.printf("[alert] %.2f C >= %.2f C\n", tObj, cfg.thresholdC);
-    raiseAlert(snapshot());
+  if (alert && cfg.tuning.alertEnabled) {
+    // The threshold can sit above the limit for hours; a cooldown keeps one noisy
+    // sensor from burning the Firebase quota.
+    if (lastAlertMs == 0 || now - lastAlertMs >= cfg.tuning.alertCooldownMs) {
+      lastAlertMs = now;
+      Serial.printf("[alert] %.2f C >= %.2f C\n", tObj, cfg.tuning.thresholdC);
+      raiseAlert(snapshot());
+    }
   }
 
-  if (sdReady && now - lastLogMs >= cfg.logMs) {
+  if (sdReady && now - lastLogMs >= cfg.tuning.logMs) {
     lastLogMs = now;
     char line[JOB_TEXT_MAX];
     snprintf(line, sizeof(line), "%lu,%s,%.2f,%.2f,%s,%d,%d,%d,%d",
@@ -989,6 +1525,11 @@ void serviceSensors() {
 void setup() {
   Serial.begin(115200);
 
+  // Before anything network-related: the AP name/password and the STA reboot grace
+  // period live in Tuning, and the boot WiFi path reads them.
+  loadConfig();
+  wifiLoad();
+
   for (uint8_t pin : {PIN_IN1, PIN_IN2, PIN_IN3, PIN_IN4}) pinMode(pin, OUTPUT);
   ledcAttach(PIN_ENA, PWM_HZ, PWM_BITS);
   ledcAttach(PIN_ENB, PWM_HZ, PWM_BITS);
@@ -997,12 +1538,12 @@ void setup() {
   // Servos share the LEDC peripheral with the motors but need their own 50 Hz timer.
   ledcAttach(PIN_SERVO_ARM, SERVO_HZ, SERVO_BITS);
   ledcAttach(PIN_SERVO_GRIP, SERVO_HZ, SERVO_BITS);
-  writeServo(PIN_SERVO_ARM, shared.arm, echo::ARM_MAX_DEG);
-  writeServo(PIN_SERVO_GRIP, shared.grip, echo::GRIP_MAX_DEG);
-  servoArmApplied = shared.arm;
-  servoGripApplied = shared.grip;
-
-  loadConfig();
+  // Dead-reckon the start pose with the default span; serviceServos() re-drives the
+  // joints with the NVS trim on the first loop pass.
+  writeServo(PIN_SERVO_ARM, shared.arm, echo::ARM_HARD_MAX_DEG, ARM_MIN_US_DEFAULT,
+             ARM_MAX_US_DEFAULT);
+  writeServo(PIN_SERVO_GRIP, shared.grip, echo::GRIP_HARD_MAX_DEG, GRIP_MIN_US_DEFAULT,
+             GRIP_MAX_US_DEFAULT);
 
   Wire.begin(PIN_SDA, PIN_SCL);
   mlxReady = mlx.begin();
@@ -1026,17 +1567,29 @@ void setup() {
   // 12 kB: the mbedTLS handshake in postAlert needs real stack headroom.
   xTaskCreatePinnedToCore(workerTask, "echo-worker", 12288, nullptr, 1, nullptr, 0);
 
-  // WiFi mode is fixed at boot: switching STA<->AP at runtime blocks the loop task.
-  if (credentialsSet()) {
+  // WiFi mode is fixed at boot: switching STA<->AP at runtime blocks the loop task and
+  // trips TG1WDT_SYS_RESET. The boot attempt below is the one place allowed to wait.
+  if (staConfigured()) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.setSleep(false);  // modem sleep adds 100-500 ms per packet; measured p50 was ~1 s
+    Serial.printf("[wifi] connecting to %s\n", staSsid);
+    WiFi.begin(staSsid, staPass);
+    const uint32_t start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < WIFI_CONNECT_WAIT_MS) delay(10);
+    if (WiFi.status() == WL_CONNECTED) {
+      networkUp = true;
+      staUp = true;
+      Serial.printf("[wifi] connected ip=%s\n", WiFi.localIP().toString().c_str());
+    } else {
+      raiseSetupAp();
+    }
   } else {
     apMode = true;
     WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, ECHO_AP_PASS);
+    WiFi.softAP(shared.tuning.apSsid, shared.tuning.apPass);
     networkUp = true;
-    Serial.printf("[wifi] no credentials, setup AP \"%s\" pass \"%s\"\n", AP_SSID, ECHO_AP_PASS);
+    Serial.printf("[wifi] no credentials, setup AP \"%s\"\n", shared.tuning.apSsid);
   }
 
   lastLoopUs = micros();
@@ -1044,6 +1597,12 @@ void setup() {
   // Routes are registered up front; PsychicHttp only binds the socket in begin().
   server.on("/api/status", HTTP_GET, onStatus);
   server.on("/api/cmd", HTTP_POST, onCommand);
+  server.on("/api/wifi/scan", HTTP_GET, onWifiScan);
+  server.on("/api/wifi/scan", HTTP_POST, onWifiScanStart);
+  server.on("/api/wifi/status", HTTP_GET, onWifiStatus);
+  server.on("/api/wifi", HTTP_POST, onWifiJoin);
+  server.on("/api/reboot", HTTP_POST, onReboot);
+  server.on("/api/reset", HTTP_POST, onReset);
 }
 
 void loop() {
@@ -1055,12 +1614,14 @@ void loop() {
   if (gapUs > loopMaxGapProbeUs) loopMaxGapProbeUs = gapUs;
 
   serviceNetwork();
+  serviceWifiScan();
   startServerOnce();
   serviceClock();
   safetyStop();
   ramp();
   serviceServos();
   serviceSensors();
+  serviceDeferred();
 
   const uint32_t now = millis();
   bool dirty;
