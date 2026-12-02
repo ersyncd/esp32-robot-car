@@ -307,6 +307,7 @@ bool staConfigured() { return staSsid[0] != '\0'; }
 // Defined with the rest of the scan code, near serviceNetwork().
 void requestWifiScan();
 String wifiJson();
+String stateJson();
 
 bool credentialsSet() {
   return sizeof(ECHO_WIFI_SSID) > 1 && strcmp(ECHO_WIFI_SSID, "YOUR_WIFI_SSID") != 0;
@@ -353,8 +354,8 @@ void raiseSetupAp() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.setSleep(false);
   WiFi.softAP(shared.tuning.apSsid, shared.tuning.apPass);
-  Serial.printf("[wifi] no STA link, setup AP \"%s\" at %s\n", shared.tuning.apSsid,
-                WiFi.softAPIP().toString().c_str());
+  Serial.printf("[wifi] no STA link, setup AP ssid=\"%s\" pw=\"%s\" at %s\n",
+                shared.tuning.apSsid, shared.tuning.apPass, WiFi.softAPIP().toString().c_str());
 }
 
 Shared snapshot() {
@@ -835,7 +836,7 @@ esp_err_t sendJson(PsychicResponse* response, const String& json, int code = 200
   return response->send();
 }
 
-esp_err_t onStatus(PsychicRequest*, PsychicResponse* response) { return sendJson(response, statusJson()); }
+esp_err_t onStatus(PsychicRequest*, PsychicResponse* response) { return sendJson(response, stateJson()); }
 
 esp_err_t onCommand(PsychicRequest* request, PsychicResponse* response) {
   const uint32_t startedUs = micros();
@@ -1050,7 +1051,7 @@ void publishState() {
   if (!mqtt.connected()) return;
   const uint64_t entryUs = esp_timer_get_time();
   const uint32_t statusStart = micros();
-  const String json = statusJson();
+  const String json = stateJson();
   const uint32_t statusUs = micros() - statusStart;
 
   uint32_t probeCmd;
@@ -1164,6 +1165,11 @@ void attachMqtt() {
         JsonDocument doc;
         if (deserializeJson(doc, payload) != DeserializationError::Ok) return;
         applyConfig(doc.as<JsonVariantConst>());
+      })
+      // A rescan arrives while the client is connected; the handlers above are
+      // registered in the connect sequence, so this one is picked up on reconnect.
+      .onTopic(TOPIC_WIFI, 0, [](char*, char* payload, int, int, bool) {
+        requestWifiScan();
       });
 
   mqtt.connect();
@@ -1192,16 +1198,29 @@ String wifiJson() {
   doc["mdns"] = mdnsStarted ? String(MDNS_HOST) + ".local" : "";
   JsonArray nets = doc["networks"].to<JsonArray>();
   if (scanReady && !scanFailed) {
-    const int n = WiFi.scanComplete();
-    for (int i = 0; i < n && i < 24; i++) {
+    // The result stays until the next sweep, so callers may read it from another task.
+    for (int i = 0; i < WiFi.scanComplete() && i < 24; i++) {
       JsonObject o = nets.add<JsonObject>();
       o["ssid"] = WiFi.SSID(i);
       o["rssi"] = WiFi.RSSI(i);
       o["secure"] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
     }
   }
+
   String out;
   serializeJson(doc, out);
+  return out;
+}
+
+String stateJson() {
+  const String status = statusJson();
+  const String wifi = wifiJson();
+  // Both documents open with "{", so the payloads nest cleanly.
+  String out;
+  out.reserve(status.length() + wifi.length() + 2);
+  out += status.substring(0, status.length() - 1);
+  out += ",";
+  out += wifi.substring(1);
   return out;
 }
 
@@ -1218,6 +1237,12 @@ void finishWifiScan(int16_t count) {
     // Retained: a dashboard that connects later still sees the last scan.
     mqtt.publish(TOPIC_WIFI, 1, true, wifiJson().c_str(), 0, false);
   }
+  // Mark dirty so echo/state carries the result on its next heartbeat: the
+  // dashboard subscribes to state and needs the wifi fields there, not only on
+  // the separate echo/wifi topic that only fires on completion.
+  portENTER_CRITICAL(&sharedMux);
+  shared.dirty = true;
+  portEXIT_CRITICAL(&sharedMux);
 }
 
 void beginWifiScan() {
@@ -1317,17 +1342,22 @@ void serviceNetwork() {
   if (!staConfigured()) return;
   if (staLostSince == 0) staLostSince = now;
 
+  // First failure of this outage: raise the setup AP so a phone can connect and
+  // point the device at the right network, and print its credentials once.
+  if (!apMode) {
+    raiseSetupAp();
+  }
+
   // A connect attempt mid-sweep leaves the scan unfinished, so the retry waits.
   if (!scanRunning && now - lastWifiAttemptMs >= WIFI_RETRY_MS) {
     lastWifiAttemptMs = now;
     WiFi.begin(staSsid, staPass);
     Serial.printf("[wifi] connecting to %s\n", staSsid);
   }
-  // Only a reboot can raise the AP, so a dead link past the grace period restarts into
-  // the boot path, which then decides between STA and setup AP. Someone using the setup
-  // page holds it off -- otherwise the device would reboot underneath them every cycle.
+  // Someone is connected to the setup AP, so hold off the reboot: they may be in
+  // the middle of switching networks. Reboot only after they disconnect.
   if (shared.tuning.staRebootSec > 0 && now - staLostSince > shared.tuning.staRebootSec * 1000UL &&
-      (!apMode || WiFi.softAPgetStationNum() == 0)) {
+      WiFi.softAPgetStationNum() == 0) {
     Serial.println("[wifi] STA down past the grace period, restarting");
     rebootPending = true;
   }
@@ -1589,7 +1619,8 @@ void setup() {
     WiFi.mode(WIFI_AP);
     WiFi.softAP(shared.tuning.apSsid, shared.tuning.apPass);
     networkUp = true;
-    Serial.printf("[wifi] no credentials, setup AP \"%s\"\n", shared.tuning.apSsid);
+    Serial.printf("[wifi] no credentials, setup AP ssid=\"%s\" pw=\"%s\" at %s\n",
+                  shared.tuning.apSsid, shared.tuning.apPass, WiFi.softAPIP().toString().c_str());
   }
 
   lastLoopUs = micros();

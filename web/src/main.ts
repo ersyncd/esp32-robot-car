@@ -94,7 +94,7 @@ interface WifiNetwork {
   secure: boolean;
 }
 
-interface WifiMsg {
+interface WifiStatus {
   apMode: boolean;
   staUp: boolean;
   staSsid: string;
@@ -102,10 +102,15 @@ interface WifiMsg {
   apIp?: string;
   ip: string;
   rssi?: number;
-  scanning?: boolean;
-  scanFailed?: boolean;
   mdns?: string;
   networks?: WifiNetwork[];
+}
+
+// The scan progress fields travel only over echo/wifi; the state topic carries the
+// same payload minus these, so a state echo must not overwrite a fresh result.
+interface WifiMsg extends WifiStatus {
+  scanning?: boolean;
+  scanFailed?: boolean;
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -1013,18 +1018,22 @@ function renderWifiList(networks: WifiNetwork[]) {
   }
 }
 
-function applyWifi(w: WifiMsg) {
+function applyWifi(w: WifiMsg | WifiStatus) {
   wifi = w;
+  const progress = w.scanning === true || 'scanFailed' in w;
   els.wifiSta.textContent = w.staUp ? w.staSsid || 'tersambung' : 'tidak tersambung';
   els.wifiAp.textContent = w.apMode ? w.apSsid || 'aktif' : 'nonaktif';
   els.wifiIp.textContent = w.ip || '–';
   els.sysNet.textContent = w.staUp ? w.staSsid || 'STA' : w.apMode ? `AP ${w.apSsid}` : 'offline';
 
-  if (Array.isArray(w.networks)) renderWifiList(w.networks);
-  if (w.scanning) {
+  // An echo/state update is not a scan result; it must not blank the list a
+  // sweep already produced, so only an explicit result (networks present) or a
+  // failed sweep touches the list.
+  if (Array.isArray(w.networks) || (progress && w.scanFailed)) renderWifiList(Array.isArray(w.networks) ? w.networks : []);
+  if (progress && w.scanning) {
     els.wifiNote.textContent = 'memindai...';
-    if (scanPolls++ < 12) window.setTimeout(() => scanWifi(false), 900);
-  } else if (w.scanFailed) {
+    if (scanPolls++ < 12) window.setTimeout(() => void scanWifi(false), 900);
+  } else if (progress && w.scanFailed) {
     scanPolls = 0;
     els.wifiNote.textContent = 'scan gagal, tekan SCAN lagi';
   } else if (Array.isArray(w.networks)) {
@@ -1064,20 +1073,28 @@ function closeWifi() {
   els.wifiModal.classList.add('hidden');
 }
 
+// One scan in flight: the poll loop re-requests while the sweep runs.
+let scanBusy = false;
+
 async function refreshWifi() {
+  if (scanBusy) return;
   const status = (await api('/api/wifi/status')) as WifiMsg | null;
   if (status) applyWifi(status);
 }
 
 async function scanWifi(force = true) {
+  if (scanBusy) return;
   els.wifiNote.textContent = 'memindai...';
   scanPolls = 0;
+  scanBusy = true;
   const res = (await api('/api/wifi/scan', force ? {} : undefined)) as WifiMsg | null;
+  scanBusy = false;
   if (res) {
     applyWifi(res);
     return;
   }
-  // No device on this origin: ask over MQTT and wait for the retained echo/wifi.
+  // No device on this origin: ask over MQTT. The retained echo/wifi (and the same
+  // fields inside every echo/state) carry the result back to this panel.
   publishCmd({ wifiScan: true });
   els.wifiNote.textContent = 'memindai lewat MQTT...';
 }
