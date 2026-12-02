@@ -86,7 +86,6 @@ constexpr uint32_t BRAKE_MS_MAX = 500;
 constexpr uint32_t COAST_MS_DEFAULT = 150;  // glide kept after an explicit release
 constexpr uint32_t COAST_MS_MAX = 800;
 constexpr uint32_t STATE_HEARTBEAT_MS = 5000;
-constexpr uint32_t WIFI_RETRY_MS = 5000;
 // A sweep takes 2-4 s; past this the UI is told the scan failed instead of spinning.
 constexpr uint32_t WIFI_SCAN_BUDGET_MS = 12000;
 
@@ -260,7 +259,10 @@ uint32_t loopPeriodUs = 0;
 uint32_t lastLoopUs = 0;
 uint32_t lastRampMs = 0;
 uint32_t lastStateMs = 0;
-uint32_t lastWifiAttemptMs = 0;
+// One STA connect attempt per outage. Once it fails the setup AP is the resting
+// state: no background retries, no auto reboot. A join from the AP clears the flag
+// so the new credentials get their own single attempt.
+bool staRetryUsed = false;
 uint32_t lastSampleMs = 0;
 uint32_t lastLogMs = 0;
 int servoArmApplied = -1;
@@ -348,8 +350,8 @@ void requestWifiJoin(const char* ssid, const char* pass) {
 }
 
 // AP_STA, not AP: the setup AP stays up on this boot; no further mode change is
-// ever needed. STA retries are driven only by serviceNetwork()'s throttled WiFi.begin()
-// — auto-reconnect is off so the background state machine never collides with it.
+// ever needed. Auto-reconnect is off so the only attempt is the one serviceNetwork()
+// makes for the current outage; a failed STA link leaves the device resting here.
 void raiseSetupAp() {
   apMode = true;
   WiFi.setAutoReconnect(false);
@@ -1291,7 +1293,7 @@ void serviceDeferred() {
       snprintf(staPass, sizeof(staPass), "%s", pass);
       wifiSave();
       staLostSince = 0;
-      lastWifiAttemptMs = 0;  // serviceNetwork() starts the attempt on this pass
+      staRetryUsed = false;  // new credentials get one attempt
       Serial.printf("[wifi] switching to %s\n", staSsid);
     }
   }
@@ -1335,6 +1337,7 @@ void serviceNetwork() {
     networkUp = true;
     staUp = true;
     staLostSince = 0;
+    staRetryUsed = false;  // the next outage gets its one attempt
     attachMqtt();
     return;
   }
@@ -1350,21 +1353,12 @@ void serviceNetwork() {
     raiseSetupAp();
   }
 
-  // Throttle STA retries to one per WIFI_RETRY_MS. With auto-reconnect off, the
-  // background state machine no longer re-fires on its own, so a single deliberate
-  // WiFi.begin() per window never overlaps an in-flight handshake and the
-  // "sta is connecting, cannot set config" spam disappears.
-  if (!scanRunning && now - lastWifiAttemptMs >= WIFI_RETRY_MS) {
-    lastWifiAttemptMs = now;
+  // One attempt per outage. If it fails the setup AP is the resting state: the
+  // device stays reachable at 192.168.4.1 and does not keep retrying or reboot.
+  if (!scanRunning && !staRetryUsed) {
+    staRetryUsed = true;
     WiFi.begin(staSsid, staPass);
     Serial.printf("[wifi] connecting to %s\n", staSsid);
-  }
-  // Someone is connected to the setup AP, so hold off the reboot: they may be in
-  // the middle of switching networks. Reboot only after they disconnect.
-  if (shared.tuning.staRebootSec > 0 && now - staLostSince > shared.tuning.staRebootSec * 1000UL &&
-      WiFi.softAPgetStationNum() == 0) {
-    Serial.println("[wifi] STA down past the grace period, restarting");
-    rebootPending = true;
   }
 }
 
@@ -1618,6 +1612,7 @@ void setup() {
       Serial.printf("[wifi] connected ip=%s\n", WiFi.localIP().toString().c_str());
     } else {
       raiseSetupAp();
+      staRetryUsed = true;  // the boot attempt was the one try; stay in the setup AP
     }
   } else {
     apMode = true;
