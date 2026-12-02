@@ -347,10 +347,12 @@ void requestWifiJoin(const char* ssid, const char* pass) {
   portEXIT_CRITICAL(&sharedMux);
 }
 
-// AP_STA, not AP: STA keeps retrying in the background while the setup AP stays up,
-// so no further mode change is ever needed on this boot.
+// AP_STA, not AP: the setup AP stays up on this boot; no further mode change is
+// ever needed. STA retries are driven only by serviceNetwork()'s throttled WiFi.begin()
+// — auto-reconnect is off so the background state machine never collides with it.
 void raiseSetupAp() {
   apMode = true;
+  WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_AP_STA);
   WiFi.setSleep(false);
   WiFi.softAP(shared.tuning.apSsid, shared.tuning.apPass);
@@ -1348,7 +1350,10 @@ void serviceNetwork() {
     raiseSetupAp();
   }
 
-  // A connect attempt mid-sweep leaves the scan unfinished, so the retry waits.
+  // Throttle STA retries to one per WIFI_RETRY_MS. With auto-reconnect off, the
+  // background state machine no longer re-fires on its own, so a single deliberate
+  // WiFi.begin() per window never overlaps an in-flight handshake and the
+  // "sta is connecting, cannot set config" spam disappears.
   if (!scanRunning && now - lastWifiAttemptMs >= WIFI_RETRY_MS) {
     lastWifiAttemptMs = now;
     WiFi.begin(staSsid, staPass);
