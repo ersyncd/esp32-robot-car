@@ -12,6 +12,7 @@ interface TuningFields {
   turnPct: number;
   rampStep: number;
   rampMs: number;
+  rampFullMs: number;
   brakePct: number;
   brakeMs: number;
   coastMs: number;
@@ -29,7 +30,12 @@ interface TuningFields {
   gripMaxUs: number;
   alertCooldownMs: number;
   staRebootSec: number;
+  motorHz: number;
+  motorBits: number;
+  motorDutyPct: number;
+  servoHz: number;
   alertEnabled: boolean;
+  autoReport: boolean;
   apSsid: string;
   apPass: string;
   alertUrl: string;
@@ -64,6 +70,14 @@ interface StateMsg extends TuningFields {
   staUp: boolean;
   staSsid: string;
   drops?: number;
+  // Firebase result of the most recent upload, straight from the device.
+  team: string;
+  fbCode: number;
+  fbMsg: string;
+  fbKind: string;
+  fbSent: number;
+  fbOk: number;
+  fbAgeMs: number;
 }
 
 interface Telemetry extends TuningFields {
@@ -104,6 +118,8 @@ interface WifiStatus {
   rssi?: number;
   mdns?: string;
   networks?: WifiNetwork[];
+  /** SSIDs saved in NVS on the device. Passwords never leave it. */
+  known?: string[];
 }
 
 // The scan progress fields travel only over echo/wifi; the state topic carries the
@@ -136,6 +152,7 @@ const els = {
   splitPad: $('split-pad'),
   coastInd: $('coast-ind'),
   brakeInd: $('brake-ind'),
+  modeInd: $('mode-ind'),
   thrVal: $('thr-val'),
   steerVal: $('steer-val'),
   lblUp: $('lbl-up'),
@@ -161,6 +178,7 @@ const els = {
   cfgTurn: $<HTMLInputElement>('cfg-turn'),
   cfgTurnLabel: $('cfg-turn-label'),
   cfgRstep: $<HTMLInputElement>('cfg-rstep'),
+  cfgRfull: $<HTMLInputElement>('cfg-rfull'),
   cfgRms: $<HTMLInputElement>('cfg-rms'),
   cfgCoast: $<HTMLInputElement>('cfg-coast'),
   cfgCoastLabel: $('cfg-coast-label'),
@@ -184,12 +202,32 @@ const els = {
   cfgAlert: $<HTMLInputElement>('cfg-alert'),
   cfgUrl: $<HTMLInputElement>('cfg-url'),
   cfgTimeout: $<HTMLInputElement>('cfg-timeout'),
-  cfgKeepalive: $<HTMLInputElement>('cfg-keepalive'),
   cfgStaLost: $<HTMLInputElement>('cfg-stalost'),
   cfgApSsid: $<HTMLInputElement>('cfg-apssid'),
   cfgApPass: $<HTMLInputElement>('cfg-appass'),
   cfgApply: $<HTMLButtonElement>('cfg-apply'),
   cfgClock: $<HTMLButtonElement>('cfg-clock'),
+
+  // Send mode + motor PWM knobs.
+  modeBurst: $<HTMLButtonElement>('mode-burst'),
+  modeSingle: $<HTMLButtonElement>('mode-single'),
+  cfgBurstHz: $<HTMLInputElement>('cfg-bursthz'),
+  cfgMotorHz: $<HTMLInputElement>('cfg-motorhz'),
+  cfgMotorBits: $<HTMLInputElement>('cfg-motorbits'),
+  cfgMotorDuty: $<HTMLInputElement>('cfg-motorduty'),
+  cfgServoHz: $<HTMLInputElement>('cfg-servohz'),
+
+  // Firebase result panel.
+  cfgAutoReport: $<HTMLInputElement>('cfg-autoreport'),
+  fbDotSent: $('fb-dot-sent'),
+  fbDotServer: $('fb-dot-server'),
+  fbTeam: $('fb-team'),
+  fbCode: $('fb-code'),
+  fbKind: $('fb-kind'),
+  fbOk: $('fb-ok'),
+  fbAge: $('fb-age'),
+  fbMsg: $('fb-msg'),
+  fbTest: $<HTMLButtonElement>('fb-test'),
 
   // Network + system.
   netBtn: $<HTMLButtonElement>('net-btn'),
@@ -205,6 +243,7 @@ const els = {
   wifiScan: $<HTMLButtonElement>('wifi-scan'),
   wifiNote: $('wifi-note'),
   wifiList: $('wifi-list'),
+  wifiSaved: $('wifi-saved'),
   wifiSsid: $<HTMLInputElement>('wifi-ssid'),
   wifiPass: $<HTMLInputElement>('wifi-pass'),
   wifiJoin: $<HTMLButtonElement>('wifi-join'),
@@ -462,7 +501,23 @@ let revThr = store.get('echo-rev-thr') === '1';
 let revSteer = store.get('echo-rev-steer') === '1';
 
 let axes = { throttle: 0, steer: 0 };
-let keepalive: number | undefined;
+let burstTimer: number | undefined;
+let singleTimer: number | undefined;
+
+// Two ways to keep the rover moving while a pad is held. BURST repeats the
+// command at a rate the operator picks; SINGLE sends one command and a single
+// re-send before the device fail-safe expires, so a hold that outlives the
+// command timeout still drives. Either way the release sends a stop.
+type SendMode = 'burst' | 'single';
+let sendMode: SendMode = store.get('echo-mode') === 'single' ? 'single' : 'burst';
+
+// The burst rate is stored on the device as keepaliveMs, so one knob keeps both
+// ends agreed: 5 per second is 200 ms between commands.
+const burstMs = () => {
+  const hz = num(els.cfgBurstHz, 5, 1, 20);
+  return clamp(Math.round(1000 / hz), 50, 1000);
+};
+const cmdTimeoutMs = () => num(els.cfgTimeout, 1200, 400, 5000);
 
 // Every direction is a momentary button: hold to drive, release to stop. Tokens
 // are prefixed so a pointer and a keyboard key never cancel each other.
@@ -487,7 +542,8 @@ function renderAxes() {
   els.lblRight.textContent = revSteer ? 'KIRI' : 'KANAN';
 }
 
-// Throttle magnitude follows the Max speed slider; steering keeps full authority.
+// Both axes follow the main speed: a turn at 40% uses the same wheel speeds as a
+// straight run at 40%, with the inner wheel at the "Roda dalam" percentage of it.
 function recomputeAxes() {
   const cap = speedCap();
   const up = held.up.size ? 1 : 0;
@@ -495,7 +551,7 @@ function recomputeAxes() {
   const left = held.left.size ? 1 : 0;
   const right = held.right.size ? 1 : 0;
   axes.throttle = (up - down) * cap;
-  axes.steer = (right - left) * 100;
+  axes.steer = (right - left) * cap;
   renderAxes();
 }
 
@@ -510,7 +566,7 @@ function releaseDir(dir: Dir, token: string) {
   if (!held[dir].delete(token)) return;
   paintHeld();
   recomputeAxes();
-  syncKeepalive();
+  syncSend();
   // A plain stop, not brake:true -- the device glides through its inertia window
   // and then drives the wheels backwards to actually stop them.
   if (!isActive()) publishCmd({ throttle: 0, steer: 0 });
@@ -529,16 +585,41 @@ function sendCurrent(measured = false) {
 
 const isActive = () => effThrottle() !== 0 || effSteer() !== 0;
 
-function syncKeepalive() {
-  if (isActive()) {
-    if (keepalive === undefined) {
-      keepalive = window.setInterval(() => sendCurrent(), num(els.cfgKeepalive, 200, 50, 1000));
-    }
-  } else {
-    window.clearInterval(keepalive);
-    keepalive = undefined;
-  }
+function clearSendTimers() {
+  window.clearInterval(burstTimer);
+  window.clearTimeout(singleTimer);
+  burstTimer = undefined;
+  singleTimer = undefined;
 }
+
+function syncSend() {
+  clearSendTimers();
+  if (!isActive()) return;
+  if (sendMode === 'burst') {
+    burstTimer = window.setInterval(() => sendCurrent(), burstMs());
+    return;
+  }
+  // SINGLE: exactly one repeat, timed to land before the device fail-safe zeroes
+  // the motors. A short tap never reaches it.
+  const delay = cmdTimeoutMs() - 300;
+  if (delay <= 0) return;
+  singleTimer = window.setTimeout(() => {
+    singleTimer = undefined;
+    if (isActive()) sendCurrent();
+  }, delay);
+}
+
+function setSendMode(mode: SendMode) {
+  sendMode = mode;
+  store.set('echo-mode', mode);
+  els.modeBurst.setAttribute('aria-pressed', String(mode === 'burst'));
+  els.modeSingle.setAttribute('aria-pressed', String(mode === 'single'));
+  els.modeInd.textContent = mode === 'burst' ? 'BURST' : 'SEKALI';
+  syncSend();
+}
+
+els.modeBurst.addEventListener('click', () => setSendMode('burst'));
+els.modeSingle.addEventListener('click', () => setSendMode('single'));
 
 for (const btn of els.splitPad.querySelectorAll<HTMLButtonElement>('.pad')) {
   const dir = btn.dataset.hold as Dir;
@@ -554,7 +635,7 @@ for (const btn of els.splitPad.querySelectorAll<HTMLButtonElement>('.pad')) {
     paintHeld();
     recomputeAxes();
     sendCurrent(true);
-    syncKeepalive();
+    syncSend();
   });
 
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
@@ -590,7 +671,7 @@ els.revSteer.addEventListener('click', () => {
 function stopAll() {
   clearHeld();
   stopJointHold();
-  syncKeepalive();
+  syncSend();
   publishCmd({ throttle: 0, steer: 0, brake: true });
 }
 
@@ -639,7 +720,7 @@ function onKeyDown(event: KeyboardEvent) {
   paintHeld();
   recomputeAxes();
   sendCurrent(true);
-  syncKeepalive();
+  syncSend();
 }
 
 function onKeyUp(event: KeyboardEvent) {
@@ -706,6 +787,7 @@ const NUM_FIELDS: NumField[] = [
   { key: 'telemetryMs', el: els.cfgTelemetry },
   { key: 'logMs', el: els.cfgLog },
   { key: 'turnPct', el: els.cfgTurn },
+  { key: 'rampFullMs', el: els.cfgRfull },
   { key: 'rampStep', el: els.cfgRstep },
   { key: 'rampMs', el: els.cfgRms },
   { key: 'coastMs', el: els.cfgCoast },
@@ -722,12 +804,16 @@ const NUM_FIELDS: NumField[] = [
   { key: 'gripMinUs', el: els.cfgGMin },
   { key: 'gripMaxUs', el: els.cfgGMax },
   { key: 'cmdTimeoutMs', el: els.cfgTimeout },
-  { key: 'keepaliveMs', el: els.cfgKeepalive },
   { key: 'staRebootSec', el: els.cfgStaLost },
+  { key: 'motorHz', el: els.cfgMotorHz },
+  { key: 'motorBits', el: els.cfgMotorBits },
+  { key: 'motorDutyPct', el: els.cfgMotorDuty },
+  { key: 'servoHz', el: els.cfgServoHz },
 ];
 
 const BOOL_FIELDS: { key: keyof TuningFields; el: HTMLInputElement }[] = [
   { key: 'alertEnabled', el: els.cfgAlert },
+  { key: 'autoReport', el: els.cfgAutoReport },
 ];
 
 const STR_FIELDS: { key: keyof TuningFields; el: HTMLInputElement }[] = [
@@ -751,6 +837,10 @@ function seedTuning(t: Partial<TuningFields>) {
       continue;
     }
     seedInput(field.el, String(value));
+  }
+  // keepaliveMs is a period; the panel asks for a rate.
+  if (typeof t.keepaliveMs === 'number' && t.keepaliveMs > 0) {
+    seedInput(els.cfgBurstHz, String(clamp(Math.round(1000 / t.keepaliveMs), 1, 20)));
   }
   for (const field of BOOL_FIELDS) {
     const value = t[field.key];
@@ -777,6 +867,38 @@ function applyTelemetry(t: Telemetry) {
   setAlert(t.alert || Date.now() < alertUntil, t.tObj, t.thresholdC);
 }
 
+// ---- firebase result -------------------------------------------------------
+// The device reports what the server actually answered, so the panel shows the
+// real status code and body instead of a guess. A "Permission denied" rule still
+// proves the request reached Firebase; a 2xx proves the write landed.
+
+const FB_KIND: Record<string, string> = {
+  alert: 'alert suhu',
+  joint: 'sudut ARM',
+  test: 'tes manual',
+};
+
+function applyFirebase(s: StateMsg) {
+  const sent = s.fbSent ?? 0;
+  const ok = s.fbOk ?? 0;
+  const code = s.fbCode ?? 0;
+  const recent = sent > 0;
+
+  els.fbTeam.textContent = s.team || 'team07';
+  els.fbCode.textContent = recent ? (code > 0 ? String(code) : 'tanpa balasan') : '–';
+  els.fbKind.textContent = recent && s.fbKind ? FB_KIND[s.fbKind] ?? s.fbKind : '–';
+  els.fbOk.textContent = `${ok} / ${sent}`;
+  els.fbAge.textContent = recent ? `${Math.round((s.fbAgeMs ?? 0) / 1000)} s lalu` : '–';
+  els.fbMsg.textContent = recent ? s.fbMsg || '(badan balasan kosong)' : 'belum ada kiriman';
+
+  // TERKIRIM: an HTTP answer came back, so the packet left the device and a
+  // server replied. SERVER: that answer was a 2xx, meaning the write was stored.
+  els.fbDotSent.className = `fb-dot${!recent ? '' : code > 0 ? ' ok' : ' warn'}`;
+  els.fbDotServer.className = `fb-dot${
+    !recent ? '' : code >= 200 && code < 300 ? ' ok' : ' bad'
+  }`;
+}
+
 function applyState(s: StateMsg) {
   els.host.textContent = s.mdns || s.ip || 'offline';
   els.mqttDot.className = `status-dot${s.mqtt ? ' ok' : ''}`;
@@ -797,13 +919,10 @@ function applyState(s: StateMsg) {
   els.sysNet.textContent = s.staUp ? s.staSsid || 'STA' : s.apMode ? `AP ${s.apSsid}` : 'offline';
 
   seedTuning(s);
+  applyFirebase(s);
 
-  // A hold is stepping locally; a state echo that arrives mid-hold is older than
-  // the value the operator is producing, so it must not fight the buttons.
-  if (!jointHold) {
-    syncJoint('arm', s.arm);
-    syncJoint('grip', s.grip);
-  }
+  syncJointFromDevice('arm', s.arm);
+  syncJointFromDevice('grip', s.grip);
 }
 
 // ---- arm & grip ------------------------------------------------------------
@@ -820,6 +939,10 @@ const joints: Record<Joint, { value: number; target: number; acc: number }> = {
 };
 
 let jointHold: { joint: Joint; dir: number; token: string } | null = null;
+// A value the operator just produced is newer than any echo already in flight, so
+// an echo may only move a joint once the operator has been quiet for this long.
+const jointLocalMs: Record<Joint, number> = { arm: 0, grip: 0 };
+const JOINT_ECHO_GUARD_MS = 700;
 let jointTimer: number | undefined;
 const jointDirty = new Set<Joint>();
 let jointPublishTimer: number | undefined;
@@ -864,6 +987,7 @@ function setJointValue(joint: Joint, value: number) {
   const state = joints[joint];
   if (state.value === value) return;
   state.value = value;
+  jointLocalMs[joint] = performance.now();
   paintJoint(joint);
   paintJointButtons();
   jointDirty.add(joint);
@@ -880,6 +1004,17 @@ function syncJoint(joint: Joint, value: number) {
   state.acc = 0;
   paintJoint(joint);
   paintJointButtons();
+}
+
+// A device echo is only allowed to move a joint that the operator is not touching,
+// and only after the local value has had time to reach the device. The device
+// agrees eventually, and agreement is free: the values already match.
+function syncJointFromDevice(joint: Joint, value: number) {
+  if (!Number.isFinite(value)) return;
+  if (jointHold?.joint === joint) return;
+  if (value === joints[joint].value && value === joints[joint].target) return;
+  if (performance.now() - jointLocalMs[joint] < JOINT_ECHO_GUARD_MS) return;
+  syncJoint(joint, value);
 }
 
 function stepJoint(joint: Joint, dir: number) {
@@ -1018,13 +1153,14 @@ function renderWifiList(networks: WifiNetwork[]) {
   }
 }
 
-function applyWifi(w: WifiMsg | WifiStatus) {
+function applyWifi(w: WifiMsg) {
   wifi = w;
-  const progress = w.scanning === true || 'scanFailed' in w;
+  const progress = w.scanning === true || w.scanFailed === true;
   els.wifiSta.textContent = w.staUp ? w.staSsid || 'tersambung' : 'tidak tersambung';
   els.wifiAp.textContent = w.apMode ? w.apSsid || 'aktif' : 'nonaktif';
   els.wifiIp.textContent = w.ip || '–';
   els.sysNet.textContent = w.staUp ? w.staSsid || 'STA' : w.apMode ? `AP ${w.apSsid}` : 'offline';
+  if (Array.isArray(w.known)) renderSavedWifi(w.known, w.staUp ? w.staSsid : '');
 
   // An echo/state update is not a scan result; it must not blank the list a
   // sweep already produced, so only an explicit result (networks present) or a
@@ -1058,12 +1194,55 @@ function applyWifi(w: WifiMsg | WifiStatus) {
   }
 }
 
+// Every network the device has ever joined is stored in its NVS. Only the SSIDs
+// travel to the browser; a password stays on the device.
+function renderSavedWifi(ssids: string[], activeSsid: string) {
+  els.wifiSaved.replaceChildren();
+  if (!ssids.length) {
+    const empty = document.createElement('div');
+    empty.className = 'saved-empty';
+    empty.textContent =
+      'Belum ada jaringan tersimpan. Sambungkan sekali, kredensialnya disimpan otomatis di device.';
+    els.wifiSaved.append(empty);
+    return;
+  }
+  for (const ssid of ssids) {
+    const active = activeSsid !== '' && ssid === activeSsid;
+    const row = document.createElement('div');
+    row.className = `saved-item${active ? ' active' : ''}`;
+    const name = document.createElement('span');
+    name.textContent = ssid;
+    const tag = document.createElement('b');
+    tag.textContent = active ? 'AKTIF' : 'TERSIMPAN';
+    const forget = document.createElement('button');
+    forget.type = 'button';
+    forget.textContent = 'LUPAKAN';
+    forget.addEventListener('click', () => void forgetWifi(ssid));
+    row.append(name, tag, forget);
+    els.wifiSaved.append(row);
+  }
+}
+
+async function forgetWifi(ssid: string) {
+  const ok = await confirmDialog({
+    title: 'LUPAKAN JARINGAN',
+    body: `Kredensial "${ssid}" dihapus dari device. Password jaringan yang berubah cukup dihubungkan sekali lagi dengan password baru, dan simpanannya ikut diperbarui.`,
+    confirmLabel: 'LUPAKAN',
+    danger: true,
+  });
+  if (!ok) return;
+  const res = await api('/api/wifi/forget', { ssid });
+  if (!res) publishConfig({ wifiForget: ssid }, false);
+  toast(`Kredensial ${ssid} dihapus dari device`, { type: 'warn', ms: 5000 });
+}
+
 function openWifi() {
   els.wifiModal.classList.remove('hidden');
   if (wifi) {
     applyWifi(wifi);
   } else {
     renderWifiList([]);
+    renderSavedWifi([], '');
     els.wifiNote.textContent = 'tekan SCAN untuk mencari jaringan';
   }
   void refreshWifi();
@@ -1166,6 +1345,8 @@ function buildConfigPayload(): Record<string, unknown> {
     if (!Number.isFinite(value)) continue;
     payload[field.key] = value;
   }
+  // The burst rate is a UI idea; the device stores the period it implies.
+  payload.keepaliveMs = burstMs();
   for (const field of BOOL_FIELDS) payload[field.key] = field.el.checked;
   for (const field of STR_FIELDS) payload[field.key] = field.el.value.trim();
   return payload;
@@ -1180,6 +1361,19 @@ els.cfgApply.addEventListener('click', () => {
   configLockUntil = Date.now() + 3000;
   publishConfig(buildConfigPayload());
   toast('Config tersimpan di device', { type: 'ok' });
+});
+
+els.fbTest.addEventListener('click', () => {
+  publishCmd({ fbTest: true });
+  toast('Tes kirim dikirim ke device, hasilnya muncul di panel ini', { type: 'ok', ms: 4000 });
+});
+
+// Retime a live hold when the rate or the timeout moves under it.
+els.cfgBurstHz.addEventListener('input', () => {
+  if (sendMode === 'burst' && isActive()) syncSend();
+});
+els.cfgTimeout.addEventListener('input', () => {
+  if (sendMode === 'single' && isActive()) syncSend();
 });
 
 els.cfgClock.addEventListener('click', () => {
@@ -1249,7 +1443,9 @@ if (savedSpeed !== null) els.speed.value = savedSpeed;
 els.speedLabel.textContent = `${els.speed.value}%`;
 syncRangeLabels();
 renderWifiList([]);
+renderSavedWifi([], '');
 renderAxes();
+setSendMode(sendMode);
 paintJoint('arm');
 paintJoint('grip');
 paintJointButtons();

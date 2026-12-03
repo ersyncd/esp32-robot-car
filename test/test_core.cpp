@@ -43,9 +43,12 @@ static void test_mix_drive() {
   // Gain above 100 lets the inner wheel outrun the outer.
   const Motors wide = mixDrive(70, 100, 200);
   assert(wide.left == 70 && wide.right == 140);
-  // Partial steer blends toward equal speeds.
-  const Motors quarter = mixDrive(80, 50, 0);
-  assert(quarter.left == 80 && quarter.right == 40);
+  // The throttle is the outer wheel and innerPct is the ratio, at every speed:
+  // a narrower stick push changes nothing, and 40% turns with the same ratio as 100%.
+  const Motors partialSteer = mixDrive(80, 50, 50);
+  assert(partialSteer.left == 80 && partialSteer.right == 40);
+  const Motors slowTurn = mixDrive(40, 100, 50);
+  assert(slowTurn.left == 40 && slowTurn.right == 20);
   // Steering with no throttle spins in place; gain 0 stops the inner side.
   const Motors spin = mixDrive(0, 100, 100);
   assert(spin.left == 100 && spin.right == -100);

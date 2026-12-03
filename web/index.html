@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#05080d" />
+    <meta name="theme-color" content="#0f1115" />
     <meta name="description" content="Echo rover controller" />
     <title>Echo · Rover Controller</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230e7490'/><text x='16' y='23' text-anchor='middle' font-family='monospace' font-size='18' font-weight='700' fill='%2322d3ee'>E</text></svg>" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232f6df6'/><text x='16' y='23' text-anchor='middle' font-family='sans-serif' font-size='17' font-weight='700' fill='%23ffffff'>E</text></svg>" />
   </head>
   <body class="min-h-full antialiased select-none">
     <div id="app" class="app-shell">
@@ -14,7 +14,7 @@
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">E</div>
           <div class="brand-text">
-            <h1>ECHO<span>ROVER</span></h1>
+            <h1>ECHO <span>ROVER</span></h1>
             <p id="host">menghubungkan...</p>
           </div>
         </div>
@@ -88,6 +88,7 @@
           <div id="drive-top" class="stage-bar">
             <div id="coast-ind" class="coast-chip" title="Inersia: rover masih meluncur"><span></span>INERTIA</div>
             <div id="brake-ind" class="coast-chip brake" title="Rem balik aktif"><span></span>BRAKE</div>
+            <div id="mode-ind" class="coast-chip mode" title="Cara perintah dikirim">BURST</div>
             <div class="axis-pair">
               <span>THR <b id="thr-val">0</b></span>
               <span>STR <b id="steer-val">0</b></span>
@@ -97,8 +98,8 @@
           <!-- Speed and joints sit above the deck: the deck stays in the thumb zone. -->
           <div class="utility">
             <div class="utility-card">
-              <div class="utility-head"><span>MAX SPEED</span><b id="speed-label">60%</b></div>
-              <input id="speed" type="range" min="20" max="100" step="5" value="60" aria-label="Max speed" />
+              <div class="utility-head"><span>KECEPATAN UTAMA</span><b id="speed-label">60%</b></div>
+              <input id="speed" type="range" min="20" max="100" step="5" value="60" aria-label="Kecepatan utama" />
             </div>
             <div class="utility-card servo-card">
               <div class="joint">
@@ -141,7 +142,6 @@
                   <span class="pad-label" id="lbl-down">MUNDUR</span>
                 </button>
               </div>
-              <button id="rev-thr" type="button" class="rev-chip" aria-pressed="false">⇅ BALIK ARAH</button>
             </div>
 
             <div class="deck-half steer">
@@ -156,13 +156,56 @@
                   <span class="pad-label" id="lbl-right">KANAN</span>
                 </button>
               </div>
-              <button id="rev-steer" type="button" class="rev-chip" aria-pressed="false">⇆ BALIK ARAH</button>
             </div>
           </div>
+          <p class="drive-note">
+            Tombol arah balik (reverse) dan mode kirim perintah ada di halaman SETUP.
+          </p>
         </section>
 
         <section id="view-settings" class="view hidden">
           <div class="settings-grid">
+            <div class="panel">
+              <h2>Mode kirim perintah</h2>
+              <div class="seg" role="group" aria-label="Mode kirim perintah">
+                <button id="mode-burst" type="button" class="seg-btn" aria-pressed="true">
+                  BURST
+                  <small>ulang terus selama ditahan</small>
+                </button>
+                <button id="mode-single" type="button" class="seg-btn" aria-pressed="false">
+                  SEKALI
+                  <small>1 perintah, stop saat dilepas</small>
+                </button>
+              </div>
+              <label class="panel-row" for="cfg-bursthz">
+                <span>Burst per detik</span>
+                <input id="cfg-bursthz" type="number" min="1" max="20" step="1" value="5" class="field w-24 text-right" />
+              </label>
+              <p>
+                <b>BURST</b>: selama tombol ditahan perintah dikirim ulang sebanyak nilai di atas, jadi rover
+                tetap jalan walau ada satu paket yang hilang. <b>SEKALI</b>: satu perintah saat ditekan dan satu
+                <b>stop</b> saat dilepas, jadi lalu lintas data paling hemat. Karena device tetap punya fail-safe
+                (motor mati bila tidak ada perintah baru selama Timeout perintah), mode SEKALI mengirim ulang satu
+                kali sebelum timeout habis bila tombol masih ditahan.
+              </p>
+            </div>
+
+            <div class="panel">
+              <h2>Arah</h2>
+              <div class="seg" role="group" aria-label="Balik arah">
+                <button id="rev-thr" type="button" class="seg-btn" aria-pressed="false">
+                  ⇅ BALIK ARAH MAJU/MUNDUR
+                  <small>kiri = maju, kanan = mundur</small>
+                </button>
+                <button id="rev-steer" type="button" class="seg-btn" aria-pressed="false">
+                  ⇆ BALIK ARAH KIRI/KANAN
+                  <small>kiri = kanan, kanan = kiri</small>
+                </button>
+              </div>
+              <p>Balik arah disimpan di peramban (localStorage) dan tidak mengubah firmware. Tombolnya
+                diletakkan di sini supaya tidak tertekan saat mengemudikan rover.</p>
+            </div>
+
             <div class="panel">
               <h2>Kecepatan belok</h2>
               <div class="panel-row">
@@ -170,11 +213,21 @@
                 <span id="cfg-turn-label" class="value-pill">60%</span>
               </div>
               <input id="cfg-turn" type="range" min="0" max="200" step="5" value="60" />
-              <p>Roda luar mengikuti gas. Roda dalam memakai persentase ini saat steer penuh: 0% pivot di tempat, 100% sama dengan roda luar, di atas 100% roda dalam lebih cepat.</p>
+              <p>Roda luar selalu memakai kecepatan utama, jadi belok 40% sama cepatnya dengan maju 40%.
+                Roda dalam berputar pada persentase di atas dari kecepatan itu: 0% pivot di tempat (roda
+                dalam berhenti), 60% berarti roda dalam berputar 60% dari roda luar, 100% berarti tidak
+                ada belokan sama sekali.</p>
             </div>
 
             <div class="panel">
               <h2>Akselerasi</h2>
+              <label class="panel-row" for="cfg-rfull">
+                <span>Waktu 0&rarr;100% (ms)</span>
+                <input id="cfg-rfull" type="number" min="0" max="3000" step="50" value="300" class="field w-24 text-right" />
+              </label>
+              <p>Seberapa lama gas mencapai penuh sejak ditekan: 300 ms berarti tarikan terasa naik
+                bertahap, bukan menyentak ke maksimum. Nilai ini berlaku sama untuk maju maupun belok.
+                0 memakai dua nilai di bawah (step per tick dan interval).</p>
               <label class="panel-row" for="cfg-rstep">
                 <span>Step per tick</span>
                 <input id="cfg-rstep" type="number" min="1" max="100" step="5" value="25" class="field w-24 text-right" />
@@ -183,7 +236,8 @@
                 <span>Interval tick (ms)</span>
                 <input id="cfg-rms" type="number" min="5" max="200" step="5" value="15" class="field w-24 text-right" />
               </label>
-              <p>25% per 15 ms mencapai penuh dalam sekitar 60 ms. Step kecil atau interval panjang membuat tarikan lebih halus.</p>
+              <p>Dua nilai ini dipakai bila Waktu 0&rarr;100% di atas diset 0: 25% per 15 ms mencapai penuh
+                dalam sekitar 60 ms.</p>
             </div>
 
             <div class="panel">
@@ -203,6 +257,31 @@
                 <input id="cfg-brakems" type="number" min="0" max="500" step="10" value="90" class="field w-24 text-right" />
               </label>
               <p>Setelah gas dilepas rover masih meluncur selama glide, lalu motor diputar <b>berlawanan arah</b> selama durasi rem dengan kekuatan di atas. Itu yang benar-benar menghentikan roda; 0 ms mematikan rem balik.</p>
+            </div>
+
+            <div class="panel">
+              <h2>Motor &amp; PWM</h2>
+              <label class="panel-row" for="cfg-motorhz">
+                <span>Clock motor (Hz)</span>
+                <input id="cfg-motorhz" type="number" min="1000" max="40000" step="1000" value="20000" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-motorbits">
+                <span>Resolusi driver (bit)</span>
+                <input id="cfg-motorbits" type="number" min="8" max="14" step="1" value="8" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-motorduty">
+                <span>Batas duty (%)</span>
+                <input id="cfg-motorduty" type="number" min="1" max="100" step="5" value="100" class="field w-24 text-right" />
+              </label>
+              <label class="panel-row" for="cfg-servohz">
+                <span>Clock servo (Hz)</span>
+                <input id="cfg-servohz" type="number" min="50" max="400" step="10" value="50" class="field w-24 text-right" />
+              </label>
+              <p>Clock menentukan frekuensi PWM ke driver L298N; 20000 Hz membuat motor senyap, frekuensi rendah
+                memberi torsi lebih kuat di putaran pelan. Resolusi memperhalus langkah duty (8 bit = 256 tingkat).
+                Batas duty adalah plafon yang tidak pernah dilewati motor, berguna untuk membatasi kecepatan
+                puncak. Servo tetap 16 bit dan hanya clock-nya diubah: MG995 analog butuh 50 Hz, jangan dinaikkan
+                tanpa tahu servo digitalnya. Nilai baru langsung diprogram ke LEDC tanpa reboot.</p>
             </div>
 
             <div class="panel">
@@ -237,27 +316,53 @@
             <div class="panel">
               <h2>Kalibrasi servo</h2>
               <label class="panel-row" for="cfg-amin">
-                <span>ARM min (µs)</span>
+                <span>ARM min (μs)</span>
                 <input id="cfg-amin" type="number" min="300" max="1500" step="10" value="500" class="field w-24 text-right" />
               </label>
               <label class="panel-row" for="cfg-amax">
-                <span>ARM max (µs)</span>
+                <span>ARM max (μs)</span>
                 <input id="cfg-amax" type="number" min="1500" max="2700" step="10" value="2500" class="field w-24 text-right" />
               </label>
               <label class="panel-row" for="cfg-gmin">
-                <span>GRIP min (µs)</span>
+                <span>GRIP min (μs)</span>
                 <input id="cfg-gmin" type="number" min="300" max="1500" step="10" value="500" class="field w-24 text-right" />
               </label>
               <label class="panel-row" for="cfg-gmax">
-                <span>GRIP max (µs)</span>
+                <span>GRIP max (μs)</span>
                 <input id="cfg-gmax" type="number" min="800" max="2700" step="10" value="1300" class="field w-24 text-right" />
               </label>
               <div class="panel-row"><span>Pulsa sekarang</span><span id="pulse-read" class="value-pill">– / –</span></div>
-              <p>GRIP memakai rentangnya sendiri: 0–70° disebar 500–1300 µs. Menyebarnya ke 2500 µs adalah yang dulu mendorong claw melewati batas mekanik dan membuat gigi mentok. Naikkan nilai µs sedikit demi sedikit sambil memantau pulsa di atas.</p>
+              <p>GRIP memakai rentangnya sendiri: 0–70° disebar 500–1300 μs. Menyebarnya ke 2500 μs adalah yang dulu mendorong claw melewati batas mekanik dan membuat gigi mentok. Naikkan nilai μs sedikit demi sedikit sambil memantau pulsa di atas.</p>
             </div>
 
             <div class="panel">
-              <h2>Alert &amp; logging</h2>
+              <h2>Firebase</h2>
+              <div class="fb-box">
+                <div class="fb-head">
+                  <span id="fb-dot-sent" class="fb-dot">TERKIRIM</span>
+                  <span id="fb-dot-server" class="fb-dot">SERVER</span>
+                  <span id="fb-team" class="value-pill">team07</span>
+                </div>
+                <div class="fb-row"><span>Status code</span><b id="fb-code">–</b></div>
+                <div class="fb-row"><span>Jenis kiriman</span><b id="fb-kind">–</b></div>
+                <div class="fb-row"><span>Diterima server</span><b id="fb-ok">0 / 0</b></div>
+                <div class="fb-row"><span>Umur kiriman</span><b id="fb-age">–</b></div>
+                <div class="fb-row"><span>Balasan mentah server</span></div>
+                <pre id="fb-msg" class="fb-msg">belum ada kiriman</pre>
+              </div>
+              <button id="fb-test" type="button" class="btn-ghost">TES KIRIM SEKARANG</button>
+              <label class="panel-row" for="cfg-autoreport">
+                <span>Lapor tiap 45° ARM</span>
+                <input id="cfg-autoreport" type="checkbox" class="check" />
+              </label>
+              <label class="panel-row" for="cfg-alert">
+                <span>Auto-upload alert suhu</span>
+                <input id="cfg-alert" type="checkbox" class="check" />
+              </label>
+              <label class="panel-col" for="cfg-url">
+                <span>Endpoint Firebase</span>
+                <input id="cfg-url" type="url" spellcheck="false" class="field font-mono text-xs" />
+              </label>
               <label class="panel-row" for="cfg-threshold">
                 <span>Ambang °C</span>
                 <input id="cfg-threshold" type="number" min="0" max="200" step="0.5" value="50" class="field w-24 text-right" />
@@ -274,15 +379,13 @@
                 <span>Log ms</span>
                 <input id="cfg-log" type="number" min="250" step="250" value="1000" class="field w-24 text-right" />
               </label>
-              <label class="panel-row" for="cfg-alert">
-                <span>Auto-upload alert</span>
-                <input id="cfg-alert" type="checkbox" class="check" />
-              </label>
-              <label class="panel-col" for="cfg-url">
-                <span>Alert endpoint</span>
-                <input id="cfg-url" type="url" spellcheck="false" class="field font-mono text-xs" />
-              </label>
-              <p>Jeda alert menahan kiriman berulang selagi suhu masih di atas ambang, supaya kuota Firebase tidak habis karena satu sensor yang berisik.</p>
+              <p>Node misi saat ini <b>missions/team07.json</b>. Tombol tes mengirim satu PATCH sekarang dan
+                panel di atas menampilkan <b>mentahan</b> jawabannya: status code apa pun yang dikembalikan dan
+                badan balasannya. Balasan <b>Permission denied</b> berarti jalurnya sudah benar dan tinggal aturan
+                database yang perlu dibuka, status 200 berarti data benar-benar tersimpan, sedangkan
+                <b>gagal (...)</b> berarti TLS belum tersambung (heap kecil atau jalur jaringan) dan teksnya
+                menyebutkan sebabnya. Lapor tiap 45° mengirim sudut ARM otomatis setiap kali melewati langkah
+                45° (45, 90, 135, 180).</p>
             </div>
 
             <div class="panel">
@@ -291,15 +394,13 @@
                 <span>Timeout perintah (ms)</span>
                 <input id="cfg-timeout" type="number" min="400" max="5000" step="100" value="1200" class="field w-24 text-right" />
               </label>
-              <label class="panel-row" for="cfg-keepalive">
-                <span>Keepalive tahan (ms)</span>
-                <input id="cfg-keepalive" type="number" min="50" max="1000" step="50" value="200" class="field w-24 text-right" />
-              </label>
               <label class="panel-row" for="cfg-stalost">
                 <span>Reboot bila STA mati (s)</span>
                 <input id="cfg-stalost" type="number" min="0" max="3600" step="10" value="90" class="field w-24 text-right" />
               </label>
-              <p>Tanpa perintah baru selama timeout, motor dihentikan (1200 ms adalah perilaku fail-safe). Keepalive adalah jeda kirim ulang saat tombol ditahan. Kalau STA mati lebih lama dari nilai reboot, device restart supaya AP setup naik lagi; 0 mematikan reboot otomatis.</p>
+              <p>Tanpa perintah baru selama timeout, motor dihentikan (1200 ms adalah perilaku fail-safe dan
+                berlaku untuk kedua mode kirim). Di mode SEKALI nilai ini menentukan kapan perintah diulang
+                otomatis saat tombol masih ditahan.</p>
             </div>
 
             <div class="panel">
@@ -326,7 +427,7 @@
             <button id="cfg-apply" type="button" class="btn-primary">SIMPAN CONFIG</button>
             <button id="cfg-clock" type="button" class="btn-ghost">SYNC CLOCK</button>
           </div>
-          <p class="settings-note">Halaman ini khusus konfigurasi device. Telemetri live ada di halaman Drive.</p>
+          <p class="settings-note">Halaman ini khusus konfigurasi device. Telemetri live ada di halaman Drive. Nilai yang diubah di sini tersimpan di NVS device, kecuali arah balik dan mode kirim yang tersimpan di peramban.</p>
         </section>
       </main>
     </div>
@@ -344,6 +445,10 @@
           <div><span>AP</span><b id="wifi-ap">–</b></div>
           <div><span>IP</span><b id="wifi-ip">–</b></div>
         </div>
+
+        <h4 class="modal-sub">TERSIMPAN DI DEVICE</h4>
+        <div id="wifi-saved" class="saved-list"></div>
+
         <div class="modal-row">
           <button id="wifi-scan" type="button" class="btn-ghost">SCAN ULANG</button>
           <span id="wifi-note" class="modal-note"></span>
@@ -362,7 +467,10 @@
           <button id="wifi-reboot" type="button" class="btn-ghost">REBOOT</button>
           <button id="wifi-reset" type="button" class="btn-danger">RESET</button>
         </div>
-        <p class="modal-note">Ganti jaringan tidak mengubah mode WiFi; device menyambung ulang sebagai STA. Bila STA tetap gagal, device restart dan menaikkan AP setup.</p>
+        <p class="modal-note">Setiap jaringan yang pernah tersambung disimpan di device, jadi ganti lokasi tidak
+          perlu mengetik ulang. <b>LUPAKAN</b> menghapus kredensialnya; kalau password jaringan berubah,
+          hubungkan sekali dengan password baru dan simpanannya langsung diperbarui. Ganti jaringan tidak
+          mengubah mode WiFi; device menyambung ulang sebagai STA.</p>
       </div>
     </div>
 

@@ -27,27 +27,29 @@ inline int clampSigned100(int value) {
 }
 
 // Skid-steer drive from a joystick. throttle/steer are -100..100 (steer > 0 is right).
-// innerPct is the inner wheel's speed as a percentage of the outer wheel's: 0 stops
-// it (pivot), 100 keeps both equal (gentle arc), above 100 lets it outrun the outer.
+// The throttle is the main speed: it drives straight runs and the outer wheel of a
+// turn. innerPct is the inner wheel's speed as a percentage of it, the same ratio at
+// every speed: 0 stops the inner wheel (pivot), 100 keeps both equal (no curve),
+// above 100 lets it outrun the outer. Only the sign of steer selects the turn, so a
+// turn asked for at 40% turns exactly as wide as the same turn at 100%.
 inline Motors mixDrive(int throttle, int steer, int innerPct) {
   const int t = clampSigned100(throttle);
   const int s = clampSigned100(steer);
   const int gain = innerPct < 0 ? 0 : (innerPct > 200 ? 200 : innerPct);
   const int magnitude = s < 0 ? -s : s;
 
+  if (magnitude == 0) return {t, t};
+
   if (t == 0) {
-    // Steering alone pivots: the outer side turns, the inner side follows the gain.
-    if (magnitude == 0) return {0, 0};
+    // Steering alone pivots: the outer side turns at the steer magnitude, which the
+    // dashboard scales by the main speed, and the inner side follows the gain.
     const int inner = (magnitude * gain) / 100;
     return s > 0 ? Motors{magnitude, -inner} : Motors{-inner, magnitude};
   }
 
-  // Blend from equal speeds at centre stick to the configured gain at full lock.
-  const int effective = 100 + ((gain - 100) * magnitude) / 100;
-  const int inner = (t * effective) / 100;
+  const int inner = (t * gain) / 100;
   if (s > 0) return {t, inner};  // right turn: the left wheel is the outer one
-  if (s < 0) return {inner, t};
-  return {t, t};
+  return {inner, t};
 }
 
 // Ramps one motor toward its target by at most maxStep, so PWM never jumps full scale.
