@@ -306,6 +306,7 @@ const els = {
   fbLive: $('fb-live'),
   fbLiveAge: $('fb-live-age'),
   fbTest: $<HTMLButtonElement>('fb-test'),
+  fbHotspot: $<HTMLInputElement>('fb-hotspot'),
 
   // Network + system.
   netBtn: $<HTMLButtonElement>('net-btn'),
@@ -1054,6 +1055,7 @@ function applyFirebase(s: StateMsg) {
   if (s.fbSent && s.fbKind === 'alert') {
     devAttemptAt = Date.now() - (s.fbAgeMs ?? 0);
     devAttemptCode = code;
+    devAttemptBody = s.fbBody ?? '';
   }
 
   els.fbTeam.textContent = s.team || 'team07';
@@ -1105,16 +1107,17 @@ let hotspotLastVerdict = '';
 // The device's last Firebase attempt and its status code, on this browser's clock.
 let devAttemptAt = 0;
 let devAttemptCode = 0;
+let devAttemptBody = '';  // what the device reported sending
 
-async function sendHotspotFromBrowser() {
+async function sendHotspotFromBrowser(value: boolean) {
   const url = els.cfgUrl.value.trim() || FB_URL_FALLBACK;
   const head = `PATCH ${url}`;
-  els.fbHttp.textContent = `${head}\nmengirim {"hotspot":true}...`;
+  els.fbHttp.textContent = `${head}\nmengirim {"hotspot":${value}}...`;
   try {
     const res = await fetch(url, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hotspot: true }),
+      body: JSON.stringify({ hotspot: value }),
     });
     const body = await res.text();
     const verdict = verdictFor(res.status);
@@ -1163,10 +1166,12 @@ function maybeSendHotspot(t: Telemetry) {
   if (hotspotDelivered) return;
 
   if (devAttemptAt >= hotspotSinceMs) {
-    // The device has been to Firebase for this event. A 2xx means the hotspot column is
-    // already true and the fallback must stay out of the way; anything else, including a
-    // code of 0 for no reply, means the write is still ours to make.
-    if (devAttemptCode >= 200 && devAttemptCode < 300) {
+    // The device has been to Firebase for this event. A 2xx counts only when the body it
+    // reported actually carried the hotspot key: firmware older than the hotspot-only body
+    // PATCHes its own extra keys, and a 200 on that stores junk beside the mission columns
+    // while hotspot stays false. Anything else, including a code of 0 for no reply, leaves
+    // the write ours to make.
+    if (devAttemptCode >= 200 && devAttemptCode < 300 && devAttemptBody.includes('hotspot')) {
       hotspotDelivered = true;
       els.fbHttp.textContent = `PATCH oleh ESP32 · HTTP ${devAttemptCode} · diterima\ndashboard tidak perlu mengirim`;
       return;
@@ -1177,7 +1182,8 @@ function maybeSendHotspot(t: Telemetry) {
 
   if (hotspotSentMs && now - hotspotSentMs < FB_HOTSPOT_RESEND_MS) return;
   hotspotSentMs = now;
-  void sendHotspotFromBrowser();
+  // This path is the safety net for a real event, so it always asks for true.
+  void sendHotspotFromBrowser(true);
 }
 
 function applyState(s: StateMsg) {
@@ -2007,8 +2013,9 @@ els.cfgApply.addEventListener('click', () => {
 
 els.fbTest.addEventListener('click', () => {
   publishCmd({ fbTest: true });
-  void sendHotspotFromBrowser();
-  toast('hotspot: ESP32 dan browser sama-sama kirim {"hotspot":true}', {
+  const value = els.fbHotspot.checked;
+  void sendHotspotFromBrowser(value);
+  toast(`hotspot: ESP32 dan browser sama-sama kirim {"hotspot":${value}}`, {
     type: 'ok',
     ms: 4000,
   });
