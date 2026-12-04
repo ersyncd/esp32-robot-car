@@ -26,30 +26,37 @@ inline int clampSigned100(int value) {
   return value < -100 ? -100 : (value > 100 ? 100 : value);
 }
 
+// The turn knob is a signed multiplier in percent, so it can reach past the outer
+// wheel's speed in either direction.
+constexpr int TURN_GAIN_LIMIT = 300;
+
 // Skid-steer drive from a joystick. throttle/steer are -100..100 (steer > 0 is right).
 // The throttle is the main speed: it drives straight runs and the outer wheel of a
-// turn. innerPct is the inner wheel's speed as a percentage of it, the same ratio at
-// every speed: 0 stops the inner wheel (pivot), 100 keeps both equal (no curve),
-// above 100 lets it outrun the outer. Only the sign of steer selects the turn, so a
-// turn asked for at 40% turns exactly as wide as the same turn at 100%.
-inline Motors mixDrive(int throttle, int steer, int innerPct) {
+// turn. turnGain is the inner wheel as a signed percentage of that speed, the same at
+// every speed:
+//   0    the inner wheel stops (the rover pivots around it)
+//   +100 matches the outer wheel (no curve at all)
+//   >100 outruns it, so the rover curves the other way
+//   <0   counter-rotates, the tightest pivot
+// Only the sign of steer selects the side, so a turn asked for at 40% turns exactly
+// as wide as the same turn at 100%.
+inline Motors mixDrive(int throttle, int steer, int turnGain) {
   const int t = clampSigned100(throttle);
   const int s = clampSigned100(steer);
-  const int gain = innerPct < 0 ? 0 : (innerPct > 200 ? 200 : innerPct);
+  const int gain = turnGain < -TURN_GAIN_LIMIT ? -TURN_GAIN_LIMIT
+                   : (turnGain > TURN_GAIN_LIMIT ? TURN_GAIN_LIMIT : turnGain);
   const int magnitude = s < 0 ? -s : s;
 
   if (magnitude == 0) return {t, t};
 
-  if (t == 0) {
-    // Steering alone pivots: the outer side turns at the steer magnitude, which the
-    // dashboard scales by the main speed, and the inner side follows the gain.
-    const int inner = (magnitude * gain) / 100;
-    return s > 0 ? Motors{magnitude, -inner} : Motors{-inner, magnitude};
-  }
-
-  const int inner = (t * gain) / 100;
-  if (s > 0) return {t, inner};  // right turn: the left wheel is the outer one
-  return {inner, t};
+  // Steering with no throttle pivots in place: the outer wheel runs at the steer
+  // magnitude, which the dashboard already scaled by the main speed.
+  const int outer = t != 0 ? t : magnitude;
+  // Left unclamped on purpose: the knob is a multiplier, and an inner wheel faster
+  // than the outer one is the point. The PWM layer saturates the duty the driver sees.
+  const int inner = (outer * gain) / 100;
+  if (s > 0) return {outer, inner};  // right turn: the left wheel is the outer one
+  return {inner, outer};
 }
 
 // Ramps one motor toward its target by at most maxStep, so PWM never jumps full scale.
@@ -146,6 +153,29 @@ inline bool crossedThreshold(float current, float threshold, float hysteresis, b
     return true;
   }
   return false;
+}
+
+// What an HTTP status from the alert PATCH means. 2xx accepted, 401/403 delivered but
+// not allowed, 5xx the server failed, anything else (and a non-positive code, which is
+// a transport failure before a status existed) rejected the request.
+enum class AlertVerdict : uint8_t { Ok, Denied, Rejected, ServerError, Transport };
+
+inline AlertVerdict classifyAlert(int code) {
+  if (code <= 0) return AlertVerdict::Transport;
+  if (code >= 200 && code < 300) return AlertVerdict::Ok;
+  if (code == 401 || code == 403) return AlertVerdict::Denied;
+  if (code >= 500) return AlertVerdict::ServerError;
+  return AlertVerdict::Rejected;
+}
+
+inline const char* alertVerdictText(AlertVerdict verdict) {
+  switch (verdict) {
+    case AlertVerdict::Ok: return "diterima";
+    case AlertVerdict::Denied: return "ditolak";
+    case AlertVerdict::Rejected: return "permintaan salah";
+    case AlertVerdict::ServerError: return "error server";
+    default: return "gagal kirim";
+  }
 }
 
 }  // namespace echo

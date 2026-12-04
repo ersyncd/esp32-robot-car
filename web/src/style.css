@@ -68,7 +68,11 @@ textarea {
 .app-shell {
   display: flex;
   flex-direction: column;
-  min-height: 100%;
+  /* The shell has to own the viewport height or the deck cannot absorb the leftover
+     room: with min-height 100% against an auto-height body the content sat in the top
+     two thirds and left dead space under the pads. */
+  min-height: 100vh;
+  min-height: 100dvh;
   max-width: 1180px;
   margin: 0 auto;
   padding: 10px 12px calc(14px + env(safe-area-inset-bottom));
@@ -91,6 +95,15 @@ textarea {
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+/* An aside inside a field label: says what an empty value means without stealing the
+   label's own weight. */
+.field-hint {
+  font-style: normal;
+  font-size: 10px;
+  letter-spacing: 0;
+  color: var(--dim);
 }
 
 .brand-mark {
@@ -226,6 +239,30 @@ textarea {
   color: #fff;
 }
 
+/* Setup is category-grouped, so only one pane is on screen at a time. */
+.subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.subtab-btn {
+  padding: 7px 13px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.subtab-btn[aria-selected='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
 /* ---- alert ---------------------------------------------------------------- */
 
 .alert-bar {
@@ -257,24 +294,26 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1 1 auto;
 }
 
 .view {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1 1 auto;
 }
 
 /* ---- HUD ------------------------------------------------------------------ */
 
 .hud {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 6px;
 }
 
 .hud-tile {
-  padding: 9px 11px;
+  padding: 6px 9px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -282,10 +321,10 @@ textarea {
 
 .hud-label {
   display: block;
-  font-size: 10px;
-  letter-spacing: 0.14em;
+  font-size: 9px;
+  letter-spacing: 0.12em;
   color: var(--dim);
-  margin-bottom: 5px;
+  margin-bottom: 2px;
 }
 
 .hud-value {
@@ -296,14 +335,14 @@ textarea {
 
 .hud-value b {
   font-family: var(--font-mono);
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.1;
 }
 
 .hud-value small {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9px;
   color: var(--muted);
 }
 
@@ -311,9 +350,9 @@ textarea {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 5px;
+  margin-top: 3px;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9px;
   color: var(--muted);
 }
 
@@ -328,7 +367,7 @@ textarea {
 }
 
 .motor-row + .motor-row {
-  margin-top: 5px;
+  margin-top: 4px;
 }
 
 .motor-side {
@@ -439,7 +478,7 @@ textarea {
 }
 
 .utility-card {
-  padding: 9px 11px;
+  padding: 7px 10px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -452,7 +491,7 @@ textarea {
   font-size: 10px;
   letter-spacing: 0.14em;
   color: var(--dim);
-  margin-bottom: 7px;
+  margin-bottom: 5px;
 }
 
 .utility-head b {
@@ -523,13 +562,28 @@ textarea {
 
 /* ---- drive deck ----------------------------------------------------------- */
 
+/* The rail is a plain pass-through in portrait, so its children stay direct flex
+   items of the view and the stacked order is untouched. Landscape gives it a box. */
+.drive-rail {
+  display: contents;
+}
+
 .deck {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+  /* Throttle sits under the left thumb, steer under the right, in every orientation:
+     order drives grid auto-placement, so the halves trade columns. */
+
+  /* The deck takes the leftover height so the pads stay thumb-sized instead of
+     collapsing into flat bars on a tall phone screen. */
+  flex: 1 1 auto;
+  min-height: 220px;
 }
 
 .deck-half {
+  display: flex;
+  flex-direction: column;
   padding: 9px 10px 11px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -537,10 +591,12 @@ textarea {
 }
 
 .deck-half.throttle {
+  order: 1;
   border-top: 3px solid var(--thr);
 }
 
 .deck-half.steer {
+  order: 2;
   border-top: 3px solid var(--steer);
 }
 
@@ -568,14 +624,22 @@ textarea {
 .rocker {
   display: grid;
   gap: 8px;
+  flex: 1 1 auto;
+  width: 100%;
+  /* The deck takes the leftover height, but the pads must not stretch with it:
+     uncapped, the two steer buttons grew into tall bars on a fullscreen phone. Cap
+     each rocker and let the auto margins centre it in the room it gets. */
+  margin-block: auto;
 }
 
 .rocker.vertical {
   grid-template-rows: 1fr 1fr;
+  max-height: 196px;
 }
 
 .rocker.horizontal {
   grid-template-columns: 1fr 1fr;
+  max-height: 124px;
 }
 
 .pad {
@@ -584,7 +648,7 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 78px;
+  min-height: 88px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel-2);
@@ -630,6 +694,118 @@ textarea {
   border-radius: var(--radius);
   font-size: 11px;
   color: var(--dim);
+}
+
+/* Below this height the pads need every pixel, so the hint yields and the telemetry
+   collapses into one swipeable strip. As a four-row grid on a phone with browser chrome
+   the HUD pushed the deck off the bottom edge, which is exactly the wrong trade: the
+   pads drive the rover, the tiles only report on it. */
+@media (max-height: 900px) {
+  .drive-note {
+    display: none;
+  }
+
+  .app-shell {
+    padding: 6px 8px calc(8px + env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+
+  .topbar {
+    padding: 6px 10px;
+  }
+
+  .main,
+  .view {
+    gap: 6px;
+  }
+
+  .hud {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .hud::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hud-tile {
+    flex: 0 0 auto;
+    min-width: 104px;
+  }
+
+  .stage-bar {
+    padding: 5px 9px;
+    gap: 6px;
+  }
+
+  .utility-card {
+    padding: 5px 8px;
+  }
+
+  .utility-head {
+    margin-bottom: 3px;
+  }
+
+  .pad {
+    min-height: 78px;
+  }
+
+  .rocker.vertical {
+    max-height: 168px;
+  }
+
+  .rocker.horizontal {
+    max-height: 106px;
+  }
+}
+
+/* Phone with browser chrome, or a split-screen window: about 550-650 px of viewport.
+   The strip and the tight paddings above are not enough on their own — the fixed
+   content (topbar, tabs, HUD, joints) still pushed the deck past the fold by 26 px, so
+   the pads shrink too. The deck is still what fills the leftover room, which is why it
+   is the only flexible row. */
+@media (max-height: 700px) {
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    flex-basis: 28px;
+    font-size: 14px;
+  }
+
+  .stage-bar {
+    padding: 4px 8px;
+  }
+
+  .utility-card {
+    padding: 4px 7px;
+  }
+
+  .joint {
+    padding: 5px 6px;
+  }
+
+  .deck {
+    min-height: 184px;
+  }
+
+  .pad {
+    min-height: 64px;
+  }
+
+  .pad-glyph {
+    font-size: 18px;
+  }
+
+  .rocker.vertical {
+    max-height: 136px;
+  }
+
+  .rocker.horizontal {
+    max-height: 88px;
+  }
 }
 
 /* ---- settings ------------------------------------------------------------- */
@@ -1086,6 +1262,21 @@ textarea {
   color: var(--dim);
 }
 
+/* A saved row is a button in everything but name: tapping it moves the rover to that
+   network with the password already on the device. */
+.saved-item.tappable {
+  cursor: pointer;
+}
+
+.saved-item.tappable:active {
+  border-color: var(--accent);
+  background: var(--panel);
+}
+
+.saved-item.tappable b {
+  color: var(--accent);
+}
+
 .saved-item button {
   flex: 0 0 auto;
   padding: 6px 9px;
@@ -1298,24 +1489,151 @@ input[type='range']::-moz-range-thumb {
   padding: 8px 12px;
 }
 
-@media (orientation: landscape) and (max-height: 560px) {
-  .topbar {
-    padding: 7px 10px;
+/* Fullscreen is where the pads matter most: give the deck real height and keep the
+   telemetry row compact above it. The rocker caps keep the pads thumb-sized. */
+#app:fullscreen .deck {
+  min-height: 30vh;
+}
+
+/* Landscape on a phone leaves roughly 270 px of viewport height. Stacked, the topbar,
+   the telemetry tiles, the stage bar and the joints are taller than that on their own,
+   so the deck fell entirely below the fold and the pads — the one thing the operator
+   holds — could not be reached. Landscape therefore reads as three columns: throttle
+   under the left thumb, steer under the right, and everything else in a middle rail that
+   scrolls on its own. The two thumb columns are fixed, so no amount of telemetry can
+   push a pad out of reach. */
+@media (orientation: landscape) and (max-height: 620px) {
+  .app-shell {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    gap: 6px;
   }
-  .brand-text h1 {
+
+  .topbar {
+    padding: 5px 8px;
+    gap: 8px;
+  }
+
+  .brand-mark {
+    width: 26px;
+    height: 26px;
+    flex-basis: 26px;
     font-size: 13px;
   }
-  .tabs {
+
+  .brand-text h1 {
+    font-size: 12px;
+  }
+
+  /* The tabs stay on screen: Setup has to be reachable without rotating the phone. */
+  .tab-btn {
+    height: 30px;
+    font-size: 11px;
+  }
+
+  .main,
+  .view {
+    gap: 6px;
+    min-height: 0;
+  }
+
+  #view-drive {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(150px, 1.15fr) minmax(0, 1fr);
+    grid-template-rows: 1fr;
+    gap: 6px;
+    min-height: 0;
+  }
+
+  /* contents lifts the two halves out of the deck so the rail can sit between them;
+     each half keeps its own flex layout, and the deck grid itself disappears. */
+  #view-drive > .deck {
+    display: contents;
+  }
+
+  #view-drive .deck-half.steer,
+  #view-drive .deck-half.throttle {
+    grid-row: 1;
+    min-height: 0;
+  }
+
+  #view-drive .deck-half.throttle {
+    grid-column: 1;
+  }
+
+  #view-drive .deck-half.steer {
+    grid-column: 3;
+  }
+
+  #view-drive > .drive-rail {
+    grid-column: 2;
+    grid-row: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  #view-drive .hud {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  #view-drive .hud-tile {
+    padding: 4px 7px;
+  }
+
+  #view-drive .hud-value b {
+    font-size: 13px;
+  }
+
+  #view-drive .stage-bar {
+    padding: 5px 7px;
+    gap: 5px;
+  }
+
+  #view-drive .utility {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+
+  #view-drive > .drive-note {
     display: none;
   }
-  .hud {
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+
+  .deck-half {
+    padding: 6px 8px 8px;
   }
+
+  .deck-head {
+    margin-bottom: 5px;
+  }
+
+  /* The throttle stack absorbs the column height; the two steer pads stay a thumb-high
+     bar instead of stretching into tall strips. */
   .pad {
-    min-height: 60px;
+    min-height: 0;
   }
+
   .pad-glyph {
     font-size: 18px;
+  }
+
+  .rocker.vertical {
+    max-height: 300px;
+  }
+
+  .rocker.horizontal {
+    max-height: 108px;
+  }
+
+  #app:fullscreen .deck,
+  #app:fullscreen #view-drive > .deck {
+    min-height: 0;
   }
 }
 
@@ -1328,6 +1646,294 @@ body.ap-only #view-drive {
 body.ap-only #tab-drive {
   opacity: 0.4;
   pointer-events: none;
+}
+
+/* ---- stored log ------------------------------------------------------------ */
+/* The LOG tab: what is on the card, the temperature trace, and the rows that reached
+   the alert threshold. It is a normal scrolling page, so a long run stays readable in
+   both orientations. */
+
+.log-view {
+  min-height: 0;
+}
+
+.log-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.log-file {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 150px;
+}
+
+.log-label {
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  color: var(--dim);
+}
+
+.log-file b {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.log-file small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.log-status {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
+.log-actions {
+  display: flex;
+  gap: 6px;
+  flex: 1 1 100%;
+}
+
+.log-actions .btn-primary,
+.log-actions .btn-ghost {
+  width: auto;
+  flex: 1;
+  min-height: 34px;
+  font-size: 11px;
+}
+
+.log-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.log-head h2 {
+  margin: 0;
+}
+
+.log-legend {
+  font-size: 10px;
+  color: var(--dim);
+  font-family: var(--font-mono);
+  text-align: right;
+}
+
+.log-chart {
+  position: relative;
+  height: 170px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: linear-gradient(180deg, #151a20, #12161b);
+  overflow: hidden;
+}
+
+.log-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.log-area {
+  stroke: none;
+}
+
+.log-obj {
+  fill: none;
+  stroke: var(--thr);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+}
+
+.log-amb {
+  fill: none;
+  stroke: var(--dim);
+  stroke-width: 1px;
+  stroke-dasharray: 3 3;
+}
+
+.log-grid {
+  stroke: var(--line-soft);
+  stroke-width: 1px;
+}
+
+.log-thr {
+  stroke: var(--stop);
+  stroke-width: 1px;
+  stroke-dasharray: 5 4;
+  opacity: 0.75;
+}
+
+.log-dot {
+  fill: var(--stop);
+}
+
+.log-axis {
+  position: absolute;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--dim);
+  pointer-events: none;
+}
+
+.log-axis.top {
+  top: 4px;
+  left: 7px;
+}
+
+.log-axis.bottom {
+  bottom: 4px;
+  left: 7px;
+}
+
+.log-axis.thr {
+  right: 7px;
+  color: var(--stop);
+}
+
+.log-cols {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.8fr) minmax(260px, 1.6fr);
+  gap: 8px;
+  align-items: start;
+}
+
+.log-files {
+  display: grid;
+  gap: 5px;
+}
+
+.log-item {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+
+.log-item.active {
+  border-color: var(--accent);
+}
+
+.log-open-btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+
+.log-open-btn span {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.log-open-btn b {
+  font-size: 10px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.log-del {
+  padding: 0 11px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: none;
+  color: var(--stop);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.log-del:active {
+  background: #2a1416;
+}
+
+.log-empty {
+  padding: 9px 2px;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.log-rows {
+  display: grid;
+  gap: 2px;
+  max-height: 420px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.log-line {
+  display: grid;
+  grid-template-columns: 1.5fr 0.7fr 0.7fr 0.8fr 0.9fr auto;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.log-line .log-o {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.log-line.hot {
+  background: #2a1416;
+  border: 1px solid var(--stop);
+}
+
+.log-line.hot .log-o {
+  color: var(--stop);
+}
+
+.log-flag {
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--stop);
+  white-space: nowrap;
+}
+
+.log-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--dim);
+  line-height: 1.55;
+}
+
+/* A phone has no room for two columns of stored data, so they stack. */
+@media (max-width: 720px) {
+  .log-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Last, and deliberately strong: the panels, views and modals above all declare

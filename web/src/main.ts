@@ -9,10 +9,11 @@ interface TuningFields {
   thresholdC: number;
   telemetryMs: number;
   logMs: number;
+  /** SD logging switch; off means the rover drives without touching the card. */
+  logEnabled: boolean;
   turnPct: number;
-  rampStep: number;
+  rampStepPwm: number;
   rampMs: number;
-  rampFullMs: number;
   brakePct: number;
   brakeMs: number;
   coastMs: number;
@@ -66,6 +67,8 @@ interface StateMsg extends TuningFields {
   sdOk: boolean;
   i2cOk: boolean;
   logLines: number;
+  /** logDDMMYYYYNN.csv written by this boot; empty when no card is mounted. */
+  logFile?: string;
   apMode: boolean;
   staUp: boolean;
   staSsid: string;
@@ -73,7 +76,10 @@ interface StateMsg extends TuningFields {
   // Firebase result of the most recent upload, straight from the device.
   team: string;
   fbCode: number;
+  /** "diterima" | "ditolak" | "error server" | ... as the device read the status code. */
+  fbVerdict?: string;
   fbMsg: string;
+  fbBody: string;
   fbKind: string;
   fbSent: number;
   fbOk: number;
@@ -88,11 +94,56 @@ interface Telemetry extends TuningFields {
   i2cOk: boolean;
   sdOk: boolean;
   logLines: number;
+  logFile?: string;
   alert: boolean;
   heap: number;
   rssi: number;
   drops: number;
 }
+
+/** One entry of echo/log's file listing. */
+interface LogFileInfo {
+  name: string;
+  size: number;
+}
+
+/** A stored CSV row, parsed. A missing reading arrives as null. */
+interface LogRow {
+  time: string;
+  tObj: number | null;
+  tAmb: number | null;
+  move: string;
+  arm: number;
+  grip: number;
+  alert: boolean;
+}
+
+interface LogListMsg {
+  type: 'list';
+  sdOk: boolean;
+  current: string;
+  lines: number;
+  files: LogFileInfo[];
+}
+
+interface LogChunkMsg {
+  type: 'chunk';
+  file: string;
+  offset?: number;
+  next?: number;
+  size?: number;
+  eof?: boolean;
+  data?: string;
+  error?: string;
+}
+
+interface LogDeletedMsg {
+  type: 'deleted';
+  file: string;
+  ok: boolean;
+}
+
+type LogMsg = LogListMsg | LogChunkMsg | LogDeletedMsg;
 
 interface AlertMsg {
   temperature: number | null;
@@ -113,6 +164,8 @@ interface WifiStatus {
   staUp: boolean;
   staSsid: string;
   apSsid: string;
+  /** True when the setup AP has no password, which is how it ships. */
+  apOpen?: boolean;
   apIp?: string;
   ip: string;
   rssi?: number;
@@ -135,6 +188,8 @@ const els = {
   host: $('host'),
   mqttDot: $('mqtt-dot'),
   mqttLabel: $('mqtt-label'),
+  robotDot: $('robot-dot'),
+  robotLabel: $('robot-label'),
   banner: $('alert-banner'),
   bannerText: $('alert-text'),
   lat: $('lat'),
@@ -173,12 +228,12 @@ const els = {
   pulseRead: $('pulse-read'),
   viewDrive: $('view-drive'),
   viewSettings: $('view-settings'),
+  viewLog: $('view-log'),
 
   // Settings: tuning inputs, all of them persisted on the device.
   cfgTurn: $<HTMLInputElement>('cfg-turn'),
   cfgTurnLabel: $('cfg-turn-label'),
   cfgRstep: $<HTMLInputElement>('cfg-rstep'),
-  cfgRfull: $<HTMLInputElement>('cfg-rfull'),
   cfgRms: $<HTMLInputElement>('cfg-rms'),
   cfgCoast: $<HTMLInputElement>('cfg-coast'),
   cfgCoastLabel: $('cfg-coast-label'),
@@ -199,6 +254,24 @@ const els = {
   cfgCool: $<HTMLInputElement>('cfg-cool'),
   cfgTelemetry: $<HTMLInputElement>('cfg-telemetry'),
   cfgLog: $<HTMLInputElement>('cfg-log'),
+  cfgLogEnabled: $<HTMLInputElement>('cfg-log-enabled'),
+  logCurrent: $('log-current'),
+  logLiveRows: $('log-live-rows'),
+  logFetch: $<HTMLButtonElement>('log-fetch'),
+  logReload: $<HTMLButtonElement>('log-reload'),
+  logProgress: $('log-progress'),
+  logChart: $('log-chart'),
+  logChartInfo: $('log-chart-info'),
+  logFiles: $('log-files'),
+  logSetupFiles: $('log-setup-files'),
+  logSetupFile: $('log-setup-file'),
+  logSetupRows: $('log-setup-rows'),
+  logSetupState: $('log-setup-state'),
+  logOpen: $<HTMLButtonElement>('log-open'),
+  logRefresh: $<HTMLButtonElement>('log-refresh'),
+  logStatus: $('log-status'),
+  logRows: $('log-rowlist'),
+  logRowCount: $('log-row-count'),
   cfgAlert: $<HTMLInputElement>('cfg-alert'),
   cfgUrl: $<HTMLInputElement>('cfg-url'),
   cfgTimeout: $<HTMLInputElement>('cfg-timeout'),
@@ -211,7 +284,7 @@ const els = {
   // Send mode + motor PWM knobs.
   modeBurst: $<HTMLButtonElement>('mode-burst'),
   modeSingle: $<HTMLButtonElement>('mode-single'),
-  cfgBurstHz: $<HTMLInputElement>('cfg-bursthz'),
+  cfgBurstMs: $<HTMLInputElement>('cfg-burstms'),
   cfgMotorHz: $<HTMLInputElement>('cfg-motorhz'),
   cfgMotorBits: $<HTMLInputElement>('cfg-motorbits'),
   cfgMotorDuty: $<HTMLInputElement>('cfg-motorduty'),
@@ -223,10 +296,15 @@ const els = {
   fbDotServer: $('fb-dot-server'),
   fbTeam: $('fb-team'),
   fbCode: $('fb-code'),
+  fbVerdict: $('fb-verdict'),
   fbKind: $('fb-kind'),
   fbOk: $('fb-ok'),
   fbAge: $('fb-age'),
   fbMsg: $('fb-msg'),
+  fbHttp: $('fb-http'),
+  fbSentBody: $('fb-sent-body'),
+  fbLive: $('fb-live'),
+  fbLiveAge: $('fb-live-age'),
   fbTest: $<HTMLButtonElement>('fb-test'),
 
   // Network + system.
@@ -271,6 +349,13 @@ const TOPIC_TELEMETRY = 'echo/telemetry';
 const TOPIC_CONFIG = 'echo/config';
 const TOPIC_ALERT = 'echo/alert';
 const TOPIC_WIFI = 'echo/wifi';
+// Log listing, CSV chunks and delete results. Published by the device's worker task.
+const TOPIC_LOG = 'echo/log';
+
+// The endpoint the firmware ships with, used only until the device reports its own
+// through echo/config. The browser probe needs the same URL the device PATCHes.
+const FB_URL_FALLBACK =
+  'https://garudaoperationiot-default-rtdb.asia-southeast1.firebasedatabase.app/missions/team07.json';
 
 // localStorage throws in some private-browsing modes; settings persistence is
 // a nicety, so a failure must not break the controller.
@@ -298,6 +383,9 @@ const latencies: number[] = [];
 let pendingCmdAt: number | null = null;
 let configLockUntil = 0;
 let alertUntil = 0;
+// Last time the device published state. The ROBOT chip goes dark once it stops.
+let lastStateAt = 0;
+const ROBOT_STALE_MS = 6000;
 
 const roundtrip = (values: number[], p: number) =>
   values.length ? values[Math.min(values.length - 1, Math.floor((p / 100) * values.length))] : NaN;
@@ -431,12 +519,19 @@ function connectMqtt() {
   client.on('connect', () => {
     connected = true;
     els.mqttDot.className = 'status-dot ok';
-    els.mqttLabel.textContent = 'LIVE';
+    els.mqttLabel.textContent = 'MQTT LIVE';
     client?.subscribe(TOPIC_STATE, { qos: 0 });
     client?.subscribe(TOPIC_TELEMETRY, { qos: 0 });
     client?.subscribe(TOPIC_ALERT, { qos: 1 });
     // Retained, so the WiFi panel has data even before anyone opens it.
     client?.subscribe(TOPIC_WIFI, { qos: 0 });
+    client?.subscribe(TOPIC_LOG, { qos: 0 });
+    // One time sync per session, so the device's RTC and the CSV timestamps follow the
+    // browser's clock after every reconnect. Not retained: a stale epoch would keep
+    // resetting the clock on each connect.
+    publishConfig({ epoch: Math.floor(Date.now() / 1000) }, false);
+    // The LOG tab shows what is on the card; refresh the listing on every session.
+    requestLogList();
   });
 
   client.on('message', (topic, message) => {
@@ -455,42 +550,67 @@ function connectMqtt() {
       raiseBanner(payload as AlertMsg);
     } else if (topic === TOPIC_WIFI) {
       applyWifi(payload as WifiMsg);
+    } else if (topic === TOPIC_LOG) {
+      applyLog(payload as LogMsg);
     }
   });
 
   client.on('error', (err) => {
     console.error('[mqtt]', err.message);
     els.mqttDot.className = 'status-dot bad';
-    els.mqttLabel.textContent = 'ERROR';
+    els.mqttLabel.textContent = 'MQTT ERR';
   });
 
   client.on('close', () => {
     connected = false;
     els.mqttDot.className = 'status-dot';
-    els.mqttLabel.textContent = 'OFF';
+    els.mqttLabel.textContent = 'MQTT OFF';
   });
 }
 
 // ---- views -----------------------------------------------------------------
 
-let view: 'drive' | 'settings' = 'drive';
+type ViewName = 'drive' | 'settings' | 'log';
 
-function showView(name: 'drive' | 'settings') {
+let view: ViewName = 'drive';
+
+function showView(name: ViewName) {
   view = name;
   const drive = name === 'drive';
   els.viewDrive.classList.toggle('hidden', !drive);
-  els.viewSettings.classList.toggle('hidden', drive);
+  els.viewSettings.classList.toggle('hidden', name !== 'settings');
+  els.viewLog.classList.toggle('hidden', name !== 'log');
 
   for (const tab of document.querySelectorAll<HTMLButtonElement>('[data-view]')) {
     tab.setAttribute('aria-selected', String(tab.dataset.view === name));
   }
-  // A drive that stays latched while the settings tab is open would be a bug.
+  // A drive that stays latched while another tab is open would be a bug.
   if (!drive) stopAll();
+  // Opening the tab is the moment the card contents matter, so ask once per visit.
+  if (name === 'log') requestLogList();
 }
 
 for (const tab of document.querySelectorAll<HTMLButtonElement>('[data-view]')) {
-  tab.addEventListener('click', () => showView(tab.dataset.view as 'drive' | 'settings'));
+  tab.addEventListener('click', () => showView(tab.dataset.view as ViewName));
 }
+
+// ---- setup sub-tabs --------------------------------------------------------
+// The Setup page carries a lot of panels, so they are grouped into categories: one
+// is visible at a time and the page stops stretching far down the screen.
+
+const subPanes = [...document.querySelectorAll<HTMLElement>('[data-pane]')];
+
+function showSubTab(name: string) {
+  for (const pane of subPanes) pane.classList.toggle('hidden', pane.dataset.pane !== name);
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.subtab-btn')) {
+    btn.setAttribute('aria-selected', String(btn.dataset.sub === name));
+  }
+}
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>('.subtab-btn')) {
+  btn.addEventListener('click', () => showSubTab(btn.dataset.sub ?? 'kendali'));
+}
+showSubTab('kendali');
 
 // ---- drive state -----------------------------------------------------------
 // Two independent axes: throttle (forward/back) and steer (left/right). The
@@ -511,12 +631,9 @@ let singleTimer: number | undefined;
 type SendMode = 'burst' | 'single';
 let sendMode: SendMode = store.get('echo-mode') === 'single' ? 'single' : 'burst';
 
-// The burst rate is stored on the device as keepaliveMs, so one knob keeps both
-// ends agreed: 5 per second is 200 ms between commands.
-const burstMs = () => {
-  const hz = num(els.cfgBurstHz, 5, 1, 20);
-  return clamp(Math.round(1000 / hz), 50, 1000);
-};
+// BURST repeats the command every X ms while a pad is held. The same period is
+// stored on the device as keepaliveMs, so one knob keeps both ends agreed.
+const burstMs = () => num(els.cfgBurstMs, 200, 50, 1000);
 const cmdTimeoutMs = () => num(els.cfgTimeout, 1200, 400, 5000);
 
 // Every direction is a momentary button: hold to drive, release to stop. Tokens
@@ -787,8 +904,7 @@ const NUM_FIELDS: NumField[] = [
   { key: 'telemetryMs', el: els.cfgTelemetry },
   { key: 'logMs', el: els.cfgLog },
   { key: 'turnPct', el: els.cfgTurn },
-  { key: 'rampFullMs', el: els.cfgRfull },
-  { key: 'rampStep', el: els.cfgRstep },
+  { key: 'rampStepPwm', el: els.cfgRstep },
   { key: 'rampMs', el: els.cfgRms },
   { key: 'coastMs', el: els.cfgCoast },
   { key: 'brakePct', el: els.cfgBrake },
@@ -814,6 +930,7 @@ const NUM_FIELDS: NumField[] = [
 const BOOL_FIELDS: { key: keyof TuningFields; el: HTMLInputElement }[] = [
   { key: 'alertEnabled', el: els.cfgAlert },
   { key: 'autoReport', el: els.cfgAutoReport },
+  { key: 'logEnabled', el: els.cfgLogEnabled },
 ];
 
 const STR_FIELDS: { key: keyof TuningFields; el: HTMLInputElement }[] = [
@@ -823,7 +940,8 @@ const STR_FIELDS: { key: keyof TuningFields; el: HTMLInputElement }[] = [
 ];
 
 function syncRangeLabels() {
-  els.cfgTurnLabel.textContent = `${els.cfgTurn.value}%`;
+  // turnPct is a signed percent on the device; the panel shows it as a multiplier.
+  els.cfgTurnLabel.textContent = `${(Number(els.cfgTurn.value) / 100).toFixed(1)}×`;
   els.cfgCoastLabel.textContent = `${els.cfgCoast.value} ms`;
   els.cfgBrakeLabel.textContent = `${els.cfgBrake.value}%`;
 }
@@ -838,9 +956,9 @@ function seedTuning(t: Partial<TuningFields>) {
     }
     seedInput(field.el, String(value));
   }
-  // keepaliveMs is a period; the panel asks for a rate.
+  // keepaliveMs is the same period the burst panel asks for.
   if (typeof t.keepaliveMs === 'number' && t.keepaliveMs > 0) {
-    seedInput(els.cfgBurstHz, String(clamp(Math.round(1000 / t.keepaliveMs), 1, 20)));
+    seedInput(els.cfgBurstMs, String(clamp(Math.round(t.keepaliveMs), 50, 1000)));
   }
   for (const field of BOOL_FIELDS) {
     const value = t[field.key];
@@ -863,6 +981,17 @@ function applyTelemetry(t: Telemetry) {
   els.clock.textContent = t.rtc ?? (t.rtcOk ? '–' : 'no RTC');
   els.sdState.textContent = t.sdOk ? `${t.logLines} rows` : 'no card';
   els.drops.textContent = `drops ${t.drops}`;
+  // The threshold decides which stored rows are marked, so it follows the device.
+  if (typeof t.thresholdC === 'number' && t.thresholdC > 0) logThreshold = t.thresholdC;
+  if (t.logFile) {
+    logCurrentName = t.logFile;
+    els.logCurrent.textContent = t.logFile;
+    els.logSetupFile.textContent = t.logFile;
+  }
+  logCurrentLines = t.logLines;
+  els.logLiveRows.textContent = `${t.logLines} baris`;
+  els.logSetupRows.textContent = String(t.logLines);
+  els.logSetupState.textContent = t.sdOk ? (t.rtcOk ? 'kartu ok · RTC ok' : 'kartu ok · RTC mati') : 'tanpa kartu';
   seedTuning(t);
   setAlert(t.alert || Date.now() < alertUntil, t.tObj, t.thresholdC);
 }
@@ -878,18 +1007,37 @@ const FB_KIND: Record<string, string> = {
   test: 'tes manual',
 };
 
+// Falls back when the device predates fbVerdict: the same reading as its classifyAlert().
+// A 2xx means the server stored the write, 401/403 means it answered but refused, and a
+// 5xx (or a code of 0, meaning no reply at all) means the write did not land.
+function verdictFor(code: number): string {
+  if (code <= 0) return 'gagal kirim';
+  if (code >= 200 && code < 300) return 'diterima';
+  if (code === 401 || code === 403) return 'ditolak';
+  if (code >= 500) return 'error server';
+  return 'permintaan salah';
+}
+
 function applyFirebase(s: StateMsg) {
   const sent = s.fbSent ?? 0;
   const ok = s.fbOk ?? 0;
   const code = s.fbCode ?? 0;
   const recent = sent > 0;
+  const age = Math.round((s.fbAgeMs ?? 0) / 1000);
 
   els.fbTeam.textContent = s.team || 'team07';
   els.fbCode.textContent = recent ? (code > 0 ? String(code) : 'tanpa balasan') : '–';
+  els.fbVerdict.textContent = recent ? s.fbVerdict || verdictFor(code) : '–';
   els.fbKind.textContent = recent && s.fbKind ? FB_KIND[s.fbKind] ?? s.fbKind : '–';
   els.fbOk.textContent = `${ok} / ${sent}`;
-  els.fbAge.textContent = recent ? `${Math.round((s.fbAgeMs ?? 0) / 1000)} s lalu` : '–';
+  els.fbAge.textContent = recent ? `${age} s lalu` : '–';
   els.fbMsg.textContent = recent ? s.fbMsg || '(badan balasan kosong)' : 'belum ada kiriman';
+  els.fbSentBody.textContent = s.fbBody || '–';
+
+  // The same result, one line, on the drive view: no status code means the request
+  // never got an answer, a code means a server did answer.
+  els.fbLive.textContent = !recent ? '–' : code > 0 ? String(code) : 'gagal';
+  els.fbLiveAge.textContent = recent ? `${verdictFor(code)} · ${ok}/${sent}` : 'belum kirim';
 
   // TERKIRIM: an HTTP answer came back, so the packet left the device and a
   // server replied. SERVER: that answer was a 2xx, meaning the write was stored.
@@ -899,10 +1047,37 @@ function applyFirebase(s: StateMsg) {
   }`;
 }
 
+// The device PATCHes Firebase over its own TLS stack, so when that leg fails the panel
+// only ever shows a device-side error and the server's real answer stays invisible.
+// This probe sends the same PATCH from the browser and prints the status line and the
+// raw body verbatim: that is what separates a refused write (401/403) from a broken
+// client, and it is the only view of the server when the device cannot handshake.
+async function probeFirebaseFromBrowser() {
+  const url = els.cfgUrl.value.trim() || FB_URL_FALLBACK;
+  const team = els.fbTeam.textContent.trim() || 'team07';
+  const head = `PATCH ${url}`;
+  els.fbHttp.textContent = `${head}\nmengirim...`;
+  try {
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ team, kind: 'test', msg: 'tes dari browser', ts: Date.now() }),
+    });
+    const body = await res.text();
+    els.fbHttp.textContent =
+      `${head}\nHTTP ${res.status} ${res.statusText} · ${verdictFor(res.status)}\n` +
+      (body.trim() || '(badan balasan kosong)');
+  } catch (err) {
+    els.fbHttp.textContent = `${head}\ngagal: ${String(err)}`;
+  }
+}
+
 function applyState(s: StateMsg) {
   els.host.textContent = s.mdns || s.ip || 'offline';
-  els.mqttDot.className = `status-dot${s.mqtt ? ' ok' : ''}`;
-  els.mqttLabel.textContent = s.mqtt ? 'LIVE' : 'OFF';
+  // The MQTT chip is this browser's socket to the broker; the ROBOT chip is the
+  // ESP32 still publishing state. A device that stops talking is offline even while
+  // the broker session stays up.
+  lastStateAt = performance.now();
   els.loopHz.textContent = String(Math.round(s.loopHz));
   els.loop.textContent = s.loopMaxGapMs.toFixed(0);
   els.heap.textContent = (s.heap / 1024).toFixed(0);
@@ -917,6 +1092,12 @@ function applyState(s: StateMsg) {
   els.brakeInd.classList.toggle('on', !!s.braking);
   els.pulseRead.textContent = `${s.armPulse} / ${s.gripPulse} µs`;
   els.sysNet.textContent = s.staUp ? s.staSsid || 'STA' : s.apMode ? `AP ${s.apSsid}` : 'offline';
+  if (typeof s.thresholdC === 'number' && s.thresholdC > 0) logThreshold = s.thresholdC;
+  if (s.logFile) {
+    logCurrentName = s.logFile;
+    els.logCurrent.textContent = s.logFile;
+    els.logSetupFile.textContent = s.logFile;
+  }
 
   seedTuning(s);
   applyFirebase(s);
@@ -927,8 +1108,8 @@ function applyState(s: StateMsg) {
 
 // ---- arm & grip ------------------------------------------------------------
 // One tap is one step, holding repeats every jointTickMs. ARM and GRIP carry
-// separate step sizes, and each can spread its step over time so the joint walks
-// 1-2-3-4-5 instead of jumping.
+// separate step sizes, and each walks its travel one degree at a time so it never
+// jumps the whole step at once.
 
 const JOINT_MAX: Record<Joint, number> = { arm: 180, grip: 70 };
 const JOINT_PUBLISH_MS = 25;
@@ -951,8 +1132,8 @@ const jointBtns = [...document.querySelectorAll<HTMLButtonElement>('.joint-btn')
 
 const jointStep = (joint: Joint) =>
   joint === 'arm' ? num(els.cfgArmStep, 5, 1, 90) : num(els.cfgGripStep, 5, 1, 90);
-const jointInterp = (joint: Joint) =>
-  joint === 'arm' ? num(els.cfgAInterp, 0, 0, 1000) : num(els.cfgGInterp, 0, 0, 1000);
+const jointDegMs = (joint: Joint) =>
+  joint === 'arm' ? num(els.cfgAInterp, 20, 0, 200) : num(els.cfgGInterp, 20, 0, 200);
 const jointTick = () => num(els.cfgJTick, 50, 10, 500);
 // ARM is locked at 180; GRIP has an operating ceiling below its 70 degree stop.
 const jointCeiling = (joint: Joint) =>
@@ -1022,13 +1203,13 @@ function stepJoint(joint: Joint, dir: number) {
   const next = clamp(state.target + dir * jointStep(joint), 0, jointCeiling(joint));
   if (next === state.target) return;
   state.target = next;
-  // Interpolation 0 lands the whole step at once; otherwise the frame loop walks
-  // it one degree at a time.
-  if (jointInterp(joint) === 0) setJointValue(joint, next);
+  // A per-degree interval of 0 lands the whole step at once; otherwise the frame
+  // loop walks it one degree at a time.
+  if (jointDegMs(joint) === 0) setJointValue(joint, next);
 }
 
-// The frame loop spreads a queued step into single degrees: interpMs is the time
-// one whole step takes, so a 5 degree step with 200 ms moves 1 degree every 40 ms.
+// The frame loop walks a queued step one degree at a time: degMs is the time a
+// single degree takes, so 20 ms/degree moves a 5 degree step in about 100 ms.
 let lastFrameMs = 0;
 
 function animateJoints(now: number) {
@@ -1039,12 +1220,12 @@ function animateJoints(now: number) {
 
   for (const joint of ['arm', 'grip'] as const) {
     const state = joints[joint];
-    const interp = jointInterp(joint);
-    if (interp <= 0 || state.value === state.target) {
+    const degMs = jointDegMs(joint);
+    if (degMs <= 0 || state.value === state.target) {
       state.acc = 0;
       continue;
     }
-    state.acc += (dt * jointStep(joint)) / interp;
+    state.acc += dt / degMs;
     const whole = Math.floor(state.acc);
     if (whole < 1) continue;
     state.acc -= whole;
@@ -1157,7 +1338,9 @@ function applyWifi(w: WifiMsg) {
   wifi = w;
   const progress = w.scanning === true || w.scanFailed === true;
   els.wifiSta.textContent = w.staUp ? w.staSsid || 'tersambung' : 'tidak tersambung';
-  els.wifiAp.textContent = w.apMode ? w.apSsid || 'aktif' : 'nonaktif';
+  els.wifiAp.textContent = w.apMode
+    ? `${w.apSsid || 'aktif'}${w.apOpen ? ' · terbuka' : ''}`
+    : 'nonaktif';
   els.wifiIp.textContent = w.ip || '–';
   els.sysNet.textContent = w.staUp ? w.staSsid || 'STA' : w.apMode ? `AP ${w.apSsid}` : 'offline';
   if (Array.isArray(w.known)) renderSavedWifi(w.known, w.staUp ? w.staSsid : '');
@@ -1195,7 +1378,9 @@ function applyWifi(w: WifiMsg) {
 }
 
 // Every network the device has ever joined is stored in its NVS. Only the SSIDs
-// travel to the browser; a password stays on the device.
+// travel to the browser; a password stays on the device, so tapping a saved row can
+// connect with the stored password and no typing at all — the only practical way to
+// reach a network that does not broadcast its SSID.
 function renderSavedWifi(ssids: string[], activeSsid: string) {
   els.wifiSaved.replaceChildren();
   if (!ssids.length) {
@@ -1209,18 +1394,30 @@ function renderSavedWifi(ssids: string[], activeSsid: string) {
   for (const ssid of ssids) {
     const active = activeSsid !== '' && ssid === activeSsid;
     const row = document.createElement('div');
-    row.className = `saved-item${active ? ' active' : ''}`;
+    row.className = `saved-item${active ? ' active' : ''}${active ? '' : ' tappable'}`;
     const name = document.createElement('span');
     name.textContent = ssid;
     const tag = document.createElement('b');
-    tag.textContent = active ? 'AKTIF' : 'TERSIMPAN';
+    tag.textContent = active ? 'AKTIF' : 'KETUK';
     const forget = document.createElement('button');
     forget.type = 'button';
     forget.textContent = 'LUPAKAN';
-    forget.addEventListener('click', () => void forgetWifi(ssid));
+    forget.addEventListener('click', (event) => {
+      event.stopPropagation();  // the row itself connects; forgetting must not
+      void forgetWifi(ssid);
+    });
     row.append(name, tag, forget);
+    if (!active) row.addEventListener('click', () => void connectSavedWifi(ssid));
     els.wifiSaved.append(row);
   }
+}
+
+// One tap on a saved network: the password never leaves the device, so the request
+// carries the SSID only and the firmware looks the credential up in NVS.
+async function connectSavedWifi(ssid: string) {
+  els.wifiSsid.value = ssid;
+  els.wifiPass.value = '';
+  await joinWifi();
 }
 
 async function forgetWifi(ssid: string) {
@@ -1287,7 +1484,9 @@ async function joinWifi() {
   }
   const ok = await confirmDialog({
     title: 'PINDAH JARINGAN',
-    body: `Device akan menyambung ke "${ssid}". Sambungan MQTT terputus sebentar saat itu.`,
+    body: pass
+      ? `Device akan menyambung ke "${ssid}". Sambungan MQTT terputus sebentar saat itu.`
+      : `Device akan menyambung ke "${ssid}" memakai password yang tersimpan di device. Sambungan MQTT terputus sebentar saat itu.`,
     confirmLabel: 'HUBUNGKAN',
   });
   if (!ok) return;
@@ -1336,6 +1535,336 @@ els.wifiReset.addEventListener('click', () => void resetDevice());
 els.sysReboot.addEventListener('click', () => void rebootDevice());
 els.sysReset.addEventListener('click', () => void resetDevice());
 
+// ---- stored log ------------------------------------------------------------
+// The device keeps one CSV per boot (logDDMMYYYYNN.csv, in the card root) and serves it
+// over echo/log in 1024-byte chunks, so a long run never has to fit in one MQTT message:
+// the tab asks for the next slice only after the previous one has parsed.
+
+const LOG_ROW_LIMIT = 6000; // rows held in memory; a longer run keeps its tail
+const LOG_RENDER_LIMIT = 300; // rows painted at once, newest first
+const LOG_MAX_CHUNKS = 600; // ~600 kB per fetch, which is many hours of logging
+const LOG_CHUNK_TIMEOUT_MS = 5000;
+
+let logFiles: LogFileInfo[] = [];
+let logCurrentName = '';
+let logCurrentLines = 0;
+let logLoadedName = '';
+let logRows: LogRow[] = [];
+let logPartial = '';
+let logOffset = 0;
+let logSize = 0;
+let logChunks = 0;
+let logTimeout = 0;
+let logThreshold = 45;
+
+function requestLogList() {
+  publishCmd({ logList: true });
+}
+
+function parseCsvNumber(text: string): number | null {
+  if (!text) return null;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** Appends a chunk to the row table, keeping a line split across chunks intact. */
+function ingestLogChunk(text: string) {
+  logPartial += text;
+  const lines = logPartial.split('\n');
+  logPartial = lines.pop() ?? '';
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('timestamp')) continue; // the single header row
+    const parts = line.split(',');
+    if (parts.length < 8) continue;
+    logRows.push({
+      time: parts[0] ?? '',
+      tObj: parseCsvNumber(parts[1] ?? ''),
+      tAmb: parseCsvNumber(parts[2] ?? ''),
+      move: parts[3] || '–',
+      arm: Number(parts[5]) || 0,
+      grip: Number(parts[6]) || 0,
+      alert: parts[7] === '1',
+    });
+  }
+  if (logRows.length > LOG_ROW_LIMIT) logRows = logRows.slice(-LOG_ROW_LIMIT);
+}
+
+/** A row counts as hot when the device latched it or the reading itself is at the limit. */
+function logRowHot(row: LogRow): boolean {
+  return row.alert || (row.tObj !== null && row.tObj >= logThreshold);
+}
+
+function loadLog(name: string) {
+  if (!connected) {
+    toast('MQTT belum tersambung', { type: 'warn' });
+    return;
+  }
+  logLoadedName = name;
+  logRows = [];
+  logPartial = '';
+  logOffset = 0;
+  logSize = 0;
+  logChunks = 0;
+  els.logProgress.textContent = 'memuat 0%';
+  renderLogFiles();
+  renderLogRows();
+  renderLogChart();
+  publishCmd({ logRead: name, logOffset: 0 });
+  armLogTimeout();
+}
+
+function armLogTimeout() {
+  window.clearTimeout(logTimeout);
+  logTimeout = window.setTimeout(() => {
+    els.logProgress.textContent = `berhenti di ${logRows.length} baris (device tidak menjawab)`;
+    renderLogRows();
+    renderLogChart();
+  }, LOG_CHUNK_TIMEOUT_MS);
+}
+
+function applyLog(msg: LogMsg) {
+  if (msg.type === 'list') {
+    logFiles = Array.isArray(msg.files) ? msg.files : [];
+    logCurrentName = msg.current || '';
+    logCurrentLines = msg.lines ?? 0;
+    els.logCurrent.textContent = logCurrentName || (msg.sdOk ? '–' : 'tanpa kartu');
+    els.logLiveRows.textContent = `${logCurrentLines} baris`;
+    els.logSetupFile.textContent = logCurrentName || '–';
+    els.logSetupRows.textContent = String(logCurrentLines);
+    els.logSetupState.textContent = msg.sdOk ? 'kartu ok' : 'tanpa kartu';
+    els.logStatus.textContent = `${logFiles.length} file di kartu`;
+    renderLogFiles();
+    // Opening the tab shows today's run without another tap.
+    if (!logLoadedName && logCurrentName && view === 'log') loadLog(logCurrentName);
+    return;
+  }
+
+  if (msg.type === 'deleted') {
+    toast(`${msg.file} ${msg.ok ? 'dihapus' : 'gagal dihapus'}`, { type: msg.ok ? 'ok' : 'error' });
+    if (msg.ok && msg.file === logLoadedName) {
+      logLoadedName = '';
+      logRows = [];
+      logPartial = '';
+      els.logProgress.textContent = 'siap';
+      renderLogRows();
+      renderLogChart();
+    }
+    requestLogList();
+    return;
+  }
+
+  // Chunk. A late slice of a file the operator already moved past is dropped.
+  if (msg.file !== logLoadedName) return;
+  window.clearTimeout(logTimeout);
+  if (msg.error) {
+    els.logProgress.textContent = `gagal: ${msg.error}`;
+    return;
+  }
+  ingestLogChunk(msg.data ?? '');
+  logOffset = msg.next ?? logOffset;
+  logSize = msg.size ?? logSize;
+  logChunks++;
+  const percent = logSize ? Math.min(100, Math.round((logOffset / logSize) * 100)) : 100;
+  if (msg.eof) {
+    els.logProgress.textContent = `${logRows.length} baris · ${percent}%`;
+  } else if (logChunks >= LOG_MAX_CHUNKS) {
+    els.logProgress.textContent = `${logRows.length} baris (dipotong di ${Math.round(logOffset / 1024)} kB)`;
+  } else {
+    els.logProgress.textContent = `memuat ${percent}%`;
+    publishCmd({ logRead: logLoadedName, logOffset });
+    armLogTimeout();
+  }
+  renderLogRows();
+  renderLogChart();
+}
+
+async function removeLog(name: string) {
+  const ok = await confirmDialog({
+    title: 'HAPUS FILE LOG',
+    body: `${name} akan dihapus dari kartu SD. Data di dalamnya tidak bisa dikembalikan.`,
+    confirmLabel: 'HAPUS',
+    danger: true,
+  });
+  if (!ok) return;
+  publishCmd({ logDelete: name });
+}
+
+function sizeText(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} kB`;
+  return `${bytes} B`;
+}
+
+function renderLogFiles() {
+  const paint = (host: HTMLElement) => {
+    host.replaceChildren();
+    if (!logFiles.length) {
+      const empty = document.createElement('div');
+      empty.className = 'log-empty';
+      empty.textContent = 'belum ada file';
+      host.append(empty);
+      return;
+    }
+    for (const file of logFiles) {
+      const item = document.createElement('div');
+      item.className = 'log-item';
+      if (file.name === logLoadedName) item.classList.add('active');
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'log-open-btn';
+      const name = document.createElement('span');
+      name.textContent = file.name;
+      const meta = document.createElement('b');
+      meta.textContent = `${sizeText(file.size)}${file.name === logCurrentName ? ' · aktif' : ''}`;
+      open.append(name, meta);
+      open.addEventListener('click', () => loadLog(file.name));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'log-del';
+      del.textContent = 'HAPUS';
+      del.addEventListener('click', () => void removeLog(file.name));
+      item.append(open, del);
+      host.append(item);
+    }
+  };
+  paint(els.logFiles);
+  paint(els.logSetupFiles);
+}
+
+function renderLogRows() {
+  els.logRows.replaceChildren();
+  els.logRowCount.textContent = logRows.length
+    ? `${logRows.length} baris${logLoadedName ? ` · ${logLoadedName}` : ''}`
+    : '';
+  if (!logRows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'log-empty';
+    empty.textContent = 'belum ada data dimuat';
+    els.logRows.append(empty);
+    return;
+  }
+  const cell = (text: string, className: string) => {
+    const el = document.createElement('span');
+    el.className = className;
+    el.textContent = text;
+    return el;
+  };
+  let shown = 0;
+  for (let i = logRows.length - 1; i >= 0 && shown < LOG_RENDER_LIMIT; i--, shown++) {
+    const row = logRows[i];
+    const hot = logRowHot(row);
+    const line = document.createElement('div');
+    line.className = hot ? 'log-line hot' : 'log-line';
+    line.append(
+      cell(row.time || '–', 'log-t'),
+      cell(row.tObj === null ? '–' : `${row.tObj.toFixed(1)}°`, 'log-o'),
+      cell(row.tAmb === null ? '–' : `${row.tAmb.toFixed(1)}°`, 'log-a'),
+      cell(row.move, 'log-m'),
+      cell(`${row.arm}°/${row.grip}°`, 'log-j'),
+    );
+    if (hot) line.append(cell(`≥ ${logThreshold}°`, 'log-flag'));
+    els.logRows.append(line);
+  }
+  if (logRows.length > shown) {
+    const more = document.createElement('div');
+    more.className = 'log-empty';
+    more.textContent = `+${logRows.length - shown} baris lebih lama tidak digambar`;
+    els.logRows.append(more);
+  }
+}
+
+/** Temperature trace: one filled series for the object, a thin line for ambient, and a
+ *  dashed marker at the alert threshold with the rows that crossed it dotted in red. */
+function renderLogChart() {
+  els.logChart.replaceChildren();
+  const rows = logRows.filter((row) => row.tObj !== null || row.tAmb !== null);
+  if (rows.length < 2) {
+    els.logChartInfo.textContent = rows.length ? 'butuh minimal 2 titik' : 'belum ada data';
+    return;
+  }
+
+  const W = 600;
+  const H = 160;
+  const padTop = 12;
+  const padBottom = 16;
+  const innerH = H - padTop - padBottom;
+
+  // One sample per pixel column at most, so a long run draws fast and stays readable.
+  const step = Math.max(1, Math.ceil(rows.length / W));
+  const sample: LogRow[] = [];
+  for (let i = 0; i < rows.length; i += step) sample.push(rows[i]);
+  if (sample[sample.length - 1] !== rows[rows.length - 1]) sample.push(rows[rows.length - 1]);
+
+  const values = sample.flatMap((row) => [row.tObj, row.tAmb]).filter((v): v is number => v !== null);
+  values.push(logThreshold);
+  let min = Math.min(...values);
+  let max = Math.max(...values);
+  if (max - min < 4) {
+    // A flat trace still needs to show the threshold in frame.
+    min -= 1;
+    max += 1;
+  }
+  const span = max - min;
+  const x = (i: number) => (i / (sample.length - 1)) * W;
+  const y = (value: number) => padTop + (1 - (value - min) / span) * innerH;
+
+  const path = (pick: (row: LogRow) => number | null) => {
+    let d = '';
+    let open = false;
+    sample.forEach((row, i) => {
+      const value = pick(row);
+      if (value === null) {
+        open = false;
+        return;
+      }
+      d += `${open ? 'L' : 'M'}${x(i).toFixed(1)} ${y(value).toFixed(1)}`;
+      open = true;
+    });
+    return d;
+  };
+
+  const objPath = path((row) => row.tObj);
+  const ambPath = path((row) => row.tAmb);
+  const areaPath = objPath ? `${objPath}L${W} ${y(min)}L0 ${y(min)}Z` : '';
+  const thresholdY = y(logThreshold);
+
+  const dots: string[] = [];
+  sample.forEach((row, i) => {
+    if (row.tObj !== null && row.tObj >= logThreshold) {
+      dots.push(`<circle class="log-dot" cx="${x(i).toFixed(1)}" cy="${y(row.tObj).toFixed(1)}" r="3" />`);
+    }
+  });
+
+  els.logChart.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Grafik suhu tersimpan">
+      <defs>
+        <linearGradient id="logFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--thr)" stop-opacity="0.42" />
+          <stop offset="100%" stop-color="var(--thr)" stop-opacity="0" />
+        </linearGradient>
+      </defs>
+      <line class="log-grid" x1="0" y1="${padTop}" x2="${W}" y2="${padTop}" />
+      <line class="log-grid" x1="0" y1="${(padTop + H - padBottom) / 2}" x2="${W}" y2="${(padTop + H - padBottom) / 2}" />
+      <line class="log-grid" x1="0" y1="${H - padBottom}" x2="${W}" y2="${H - padBottom}" />
+      <line class="log-thr" x1="0" y1="${thresholdY.toFixed(1)}" x2="${W}" y2="${thresholdY.toFixed(1)}" />
+      ${areaPath ? `<path class="log-area" d="${areaPath}" fill="url(#logFill)" />` : ''}
+      ${ambPath ? `<path class="log-amb" d="${ambPath}" vector-effect="non-scaling-stroke" />` : ''}
+      ${objPath ? `<path class="log-obj" d="${objPath}" vector-effect="non-scaling-stroke" />` : ''}
+      ${dots.join('')}
+    </svg>
+    <span class="log-axis top">${max.toFixed(1)}°</span>
+    <span class="log-axis bottom">${min.toFixed(1)}°</span>
+    <span class="log-axis thr">${logThreshold.toFixed(1)}° ambang</span>`;
+
+  const hot = logRows.filter(logRowHot).length;
+  const first = logRows[0]?.time ?? '';
+  const last = logRows[logRows.length - 1]?.time ?? '';
+  els.logChartInfo.textContent =
+    `${logRows.length} baris · ${first.slice(11) || first} → ${last.slice(11) || last}` +
+    (hot ? ` · ${hot} baris ≥ ${logThreshold}°` : '');
+}
+
 // ---- config ----------------------------------------------------------------
 
 function buildConfigPayload(): Record<string, unknown> {
@@ -1345,7 +1874,7 @@ function buildConfigPayload(): Record<string, unknown> {
     if (!Number.isFinite(value)) continue;
     payload[field.key] = value;
   }
-  // The burst rate is a UI idea; the device stores the period it implies.
+  // The burst period travels to the device as keepaliveMs.
   payload.keepaliveMs = burstMs();
   for (const field of BOOL_FIELDS) payload[field.key] = field.el.checked;
   for (const field of STR_FIELDS) payload[field.key] = field.el.value.trim();
@@ -1365,11 +1894,12 @@ els.cfgApply.addEventListener('click', () => {
 
 els.fbTest.addEventListener('click', () => {
   publishCmd({ fbTest: true });
+  void probeFirebaseFromBrowser();
   toast('Tes kirim dikirim ke device, hasilnya muncul di panel ini', { type: 'ok', ms: 4000 });
 });
 
-// Retime a live hold when the rate or the timeout moves under it.
-els.cfgBurstHz.addEventListener('input', () => {
+// Retime a live hold when the burst period or the timeout moves under it.
+els.cfgBurstMs.addEventListener('input', () => {
   if (sendMode === 'burst' && isActive()) syncSend();
 });
 els.cfgTimeout.addEventListener('input', () => {
@@ -1381,6 +1911,20 @@ els.cfgClock.addEventListener('click', () => {
   publishConfig({ epoch: Math.floor(Date.now() / 1000) }, false);
   toast('Jam device disetel', { type: 'ok' });
 });
+
+// ---- stored log controls ---------------------------------------------------
+
+els.logFetch.addEventListener('click', () => {
+  if (!logCurrentName) {
+    toast('Belum ada file aktif, daftar dulu', { type: 'warn' });
+    requestLogList();
+    return;
+  }
+  loadLog(logCurrentName);
+});
+els.logReload.addEventListener('click', () => requestLogList());
+els.logRefresh.addEventListener('click', () => requestLogList());
+els.logOpen.addEventListener('click', () => showView('log'));
 
 // ---- fullscreen ------------------------------------------------------------
 
@@ -1450,6 +1994,12 @@ paintJoint('arm');
 paintJoint('grip');
 paintJointButtons();
 requestAnimationFrame(animateJoints);
+// The device publishes state at least every 5 s; 6 s without one is offline.
+window.setInterval(() => {
+  const fresh = lastStateAt !== 0 && performance.now() - lastStateAt < ROBOT_STALE_MS;
+  els.robotDot.className = `status-dot${fresh ? ' ok' : ''}`;
+  els.robotLabel.textContent = fresh ? 'ROBOT LIVE' : 'ROBOT OFF';
+}, 1000);
 connectMqtt();
 
 // Ask the device what it is: on the AP there is no control path at all.
