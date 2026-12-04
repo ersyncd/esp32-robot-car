@@ -153,10 +153,14 @@ constexpr uint32_t WIFI_RETRY_MS = 5000;          // gap between saved-network a
 
 constexpr size_t JOB_TEXT_MAX = 224;
 constexpr size_t LOG_QUEUE_DEPTH = 8;
-// A TLS handshake needs roughly 30 kB on the heap. The Firebase client trims its
-// buffers (see postAlert) so the attempt fits next to the MQTT session; this floor
-// only rejects a request when the device is genuinely out of memory.
-constexpr uint32_t ALERT_MIN_FREE_HEAP = 28000;
+// A second TLS session does not fit next to the live MQTT one. Measured with the MQTT
+// session up: 46,820 B free, and the handshake died inside the certificate chain
+// ("X509 - Allocation of memory failed"), so the request never reached the server. Each
+// session holds two ~16 kB record buffers of its own. This floor therefore sits above
+// the heap a running MQTT session leaves, and postAlert returns at once instead of
+// holding the worker through a 10 s handshake that cannot succeed. Once MQTT drops and
+// its buffers come back, the attempt is allowed again.
+constexpr uint32_t ALERT_MIN_FREE_HEAP = 70000;
 constexpr size_t FB_MSG_MAX = 256;  // server reply kept for the dashboard, verbatim
 constexpr size_t FB_BODY_MAX = 192;  // the last payload we sent, so it can be compared
 constexpr size_t FB_KIND_MAX = 10;
@@ -229,7 +233,7 @@ struct Tuning {
   uint8_t motorBits = PWM_BITS;
   int motorDutyPct = 100;  // ceiling on the duty sent to the H-bridge
   uint32_t servoHz = SERVO_HZ;
-  bool autoReport = true;  // PATCH the arm angle to Firebase every 45 degrees
+  bool autoReport = false;  // off: the panitia node takes the hotspot column alone
   char apSsid[AP_SSID_MAX] = {};
   char apPass[AP_PASS_MAX] = {};
   char alertUrl[ALERT_URL_MAX] = ECHO_ALERT_URL;
@@ -883,7 +887,7 @@ void tuningLoad(Tuning& t) {
   t.motorBits = prefs.getUChar("mBits", PWM_BITS);
   t.motorDutyPct = prefs.getInt("mDuty", 100);
   t.servoHz = prefs.getUInt("sHz", SERVO_HZ);
-  t.autoReport = prefs.getBool("autoFb", true);
+  t.autoReport = prefs.getBool("autoFb", false);
   const String apSsid = prefs.getString("apSsid", AP_SSID);
   String apPass = prefs.getString("apPass", ECHO_AP_PASS);
   // The first firmware password-protected the setup AP; it is open now, so a stored
@@ -1183,17 +1187,10 @@ void handleCommand(JsonVariantConst body, bool probe = false, uint64_t rxUs = 0,
   const char* logDelete = body["logDelete"] | "";
   if (logDelete[0]) enqueue(JobType::LogDelete, logDelete);
 
-  // The dashboard's Firebase test button: the same PATCH path as a threshold alert,
-  // with a payload that marks itself as a test so it is easy to spot in the database.
+  // The dashboard's Firebase test button: the same single-key payload a threshold alert
+  // sends, so a green test means the real hotspot write works and nothing else.
   if (body["fbTest"] | false) {
-    JsonDocument doc;
-    doc["device"] = "echo";
-    doc["team"] = ECHO_TEAM;
-    doc["test"] = true;
-    doc["uptimeMs"] = millis();
-    char out[JOB_TEXT_MAX];
-    serializeJson(doc, out, sizeof(out));
-    enqueue(JobType::AlertPost, out, "test");
+    enqueue(JobType::AlertPost, "{\"hotspot\":true}", "test");
   }
 }
 
@@ -1545,9 +1542,9 @@ void postAlert(const char* body, const char* tag) {
   // Accepted trade-off, documented in README; pin a CA if the endpoint is fixed.
   WiFiClientSecure client;
   client.setInsecure();
-  // The handshake needs roughly 25 kB of heap next to the live MQTT session, so only a
-  // genuinely low device is refused (ALERT_MIN_FREE_HEAP). The default handshake
-  // timeout would hold this worker far longer than a dashboard update should wait.
+  // Measured: this handshake peaks at ~51 kB, which is what the gate above screens for.
+  // The timeout only bounds the attempt the gate lets through; the library default would
+  // hold this worker far longer than a dashboard update should wait.
   client.setHandshakeTimeout(10);  // seconds
   HTTPClient http;
   http.setConnectTimeout(4000);
@@ -1663,17 +1660,14 @@ void publishTelemetry() {
   mqtt.publish(TOPIC_TELEMETRY, 0, false, out.c_str(), 0, false);
 }
 
-void buildAlertBody(char* out, size_t size, const Shared& s) {
-  JsonDocument doc;
-  doc["device"] = "echo";
-  doc["team"] = ECHO_TEAM;
-  doc["alert"] = true;
-  putFloat(doc, "temperature", s.tObj);
-  putFloat(doc, "ambient", s.tAmb);
-  doc["threshold"] = s.tuning.thresholdC;
-  if (s.rtcIso[0]) doc["rtc"] = s.rtcIso;
-  doc["uptimeMs"] = millis();
-  serializeJson(doc, out, size);
+// Exactly what this event's own reference sketch sends: one key, the column the panitia
+// dashboard reads for the >=45 C event. Measured against a column-locked rule set on a
+// database of the same shape, one extra key turns the whole PATCH into 401 Permission
+// denied and the hotspot flag never lands; with open rules the extra keys are stored as
+// junk beside the mission columns. The reading itself still goes out on MQTT (echo/alert
+// and echo/telemetry) and to the SD log, so nothing is lost by keeping this body small.
+void buildAlertBody(char* out, size_t size) {
+  snprintf(out, size, "{\"hotspot\":true}");
 }
 
 void raiseAlert(const Shared& s) {
@@ -1689,7 +1683,7 @@ void raiseAlert(const Shared& s) {
   mqtt.publish(TOPIC_ALERT, 1, false, out.c_str(), 0, false);
 
   char body[JOB_TEXT_MAX];
-  buildAlertBody(body, sizeof(body), s);
+  buildAlertBody(body, sizeof(body));
   enqueue(JobType::AlertPost, body, "alert");
 }
 

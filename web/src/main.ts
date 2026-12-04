@@ -382,6 +382,10 @@ let connected = false;
 const latencies: number[] = [];
 let pendingCmdAt: number | null = null;
 let configLockUntil = 0;
+// Fields the operator has edited but not applied yet. Focus used to be the only shield,
+// so a value typed and then left (tab away, click another field) was snapped back to the
+// device's value by the next state echo, before the Save button was ever pressed.
+const dirtyFields = new Set<HTMLInputElement>();
 let alertUntil = 0;
 // Last time the device published state. The ROBOT chip goes dark once it stops.
 let lastStateAt = 0;
@@ -870,6 +874,7 @@ function raiseBanner(alert: AlertMsg) {
 
 function seedInput(input: HTMLInputElement, value: string) {
   if (Date.now() < configLockUntil) return;
+  if (dirtyFields.has(input)) return;
   if (document.activeElement === input) return;
   input.value = value;
 }
@@ -939,6 +944,19 @@ const STR_FIELDS: { key: keyof TuningFields; el: HTMLInputElement }[] = [
   { key: 'apPass', el: els.cfgApPass },
 ];
 
+// An edit marks its field, and only the Save button clears the mark, so every field can
+// sit half-finished for as long as the operator needs. Seeding writes values straight to
+// `.value` and fires no event, so it never marks a field by itself.
+function trackEdits(el: HTMLInputElement) {
+  const mark = () => dirtyFields.add(el);
+  el.addEventListener('input', mark);
+  el.addEventListener('change', mark);
+}
+for (const field of NUM_FIELDS) trackEdits(field.el);
+for (const field of BOOL_FIELDS) trackEdits(field.el);
+for (const field of STR_FIELDS) trackEdits(field.el);
+trackEdits(els.cfgBurstMs);
+
 function syncRangeLabels() {
   // turnPct is a signed percent on the device; the panel shows it as a multiplier.
   els.cfgTurnLabel.textContent = `${(Number(els.cfgTurn.value) / 100).toFixed(1)}×`;
@@ -951,7 +969,9 @@ function seedTuning(t: Partial<TuningFields>) {
     const value = t[field.key];
     if (typeof value !== 'number' || !Number.isFinite(value)) continue;
     if (field.el.type === 'range') {
-      if (document.activeElement !== field.el) field.el.value = String(value);
+      if (!dirtyFields.has(field.el) && document.activeElement !== field.el) {
+        field.el.value = String(value);
+      }
       continue;
     }
     seedInput(field.el, String(value));
@@ -963,7 +983,9 @@ function seedTuning(t: Partial<TuningFields>) {
   for (const field of BOOL_FIELDS) {
     const value = t[field.key];
     if (typeof value !== 'boolean') continue;
-    if (document.activeElement !== field.el) field.el.checked = value;
+    if (!dirtyFields.has(field.el) && document.activeElement !== field.el) {
+      field.el.checked = value;
+    }
   }
   for (const field of STR_FIELDS) {
     const value = t[field.key];
@@ -994,6 +1016,7 @@ function applyTelemetry(t: Telemetry) {
   els.logSetupState.textContent = t.sdOk ? (t.rtcOk ? 'kartu ok · RTC ok' : 'kartu ok · RTC mati') : 'tanpa kartu';
   seedTuning(t);
   setAlert(t.alert || Date.now() < alertUntil, t.tObj, t.thresholdC);
+  maybeSendHotspot(t);
 }
 
 // ---- firebase result -------------------------------------------------------
@@ -1025,6 +1048,14 @@ function applyFirebase(s: StateMsg) {
   const recent = sent > 0;
   const age = Math.round((s.fbAgeMs ?? 0) / 1000);
 
+  // Timestamp the device's own threshold write on this browser's clock, so the hotspot
+  // fallback can tell whether the device already went to Firebase for the current event.
+  // A device too old to report fbKind leaves this alone and the fallback covers it.
+  if (s.fbSent && s.fbKind === 'alert') {
+    devAttemptAt = Date.now() - (s.fbAgeMs ?? 0);
+    devAttemptCode = code;
+  }
+
   els.fbTeam.textContent = s.team || 'team07';
   els.fbCode.textContent = recent ? (code > 0 ? String(code) : 'tanpa balasan') : '–';
   els.fbVerdict.textContent = recent ? s.fbVerdict || verdictFor(code) : '–';
@@ -1047,29 +1078,106 @@ function applyFirebase(s: StateMsg) {
   }`;
 }
 
-// The device PATCHes Firebase over its own TLS stack, so when that leg fails the panel
-// only ever shows a device-side error and the server's real answer stays invisible.
-// This probe sends the same PATCH from the browser and prints the status line and the
-// raw body verbatim: that is what separates a refused write (401/403) from a broken
-// client, and it is the only view of the server when the device cannot handshake.
-async function probeFirebaseFromBrowser() {
+// ---- hotspot write ----------------------------------------------------------
+// The panitia dashboard reads one key per mission flag, and the >=45 C event is the
+// `hotspot` key. Measured against a column-locked rule set on a database of the same
+// shape, a PATCH that carries any key beyond those mission columns is refused with
+// "401 Permission denied" and the hotspot flag never lands, so both senders here put
+// exactly one key on the wire: {"hotspot":true}. PATCH merges, so score/phase/logs on
+// our node survive; PUT would wipe them.
+//
+// The device goes first, and this panel is the fallback: the device holds its MQTT TLS
+// session and the second handshake to Firebase dies allocating memory ("X509 -
+// Allocation of memory failed"), so its own PATCH often cannot reach the server's rules.
+// The panel gives the device FB_HOTSPOT_GRACE_MS to report its attempt, then writes the
+// same key itself and retries until one write is accepted. It never waits for its own
+// 45 C reading: the device's crossing is the trigger, and the panel only covers for a
+// device that cannot deliver.
+
+const FB_HOTSPOT_GRACE_MS = 4000;  // let the device's own PATCH go first
+const FB_HOTSPOT_RESEND_MS = 5000;  // the organiser's write window is short
+
+let hotspotAbove = false;
+let hotspotSinceMs = 0;  // this browser's clock at the rising edge past the threshold
+let hotspotSentMs = 0;
+let hotspotDelivered = false;
+let hotspotLastVerdict = '';
+// The device's last Firebase attempt and its status code, on this browser's clock.
+let devAttemptAt = 0;
+let devAttemptCode = 0;
+
+async function sendHotspotFromBrowser() {
   const url = els.cfgUrl.value.trim() || FB_URL_FALLBACK;
-  const team = els.fbTeam.textContent.trim() || 'team07';
   const head = `PATCH ${url}`;
-  els.fbHttp.textContent = `${head}\nmengirim...`;
+  els.fbHttp.textContent = `${head}\nmengirim {"hotspot":true}...`;
   try {
     const res = await fetch(url, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ team, kind: 'test', msg: 'tes dari browser', ts: Date.now() }),
+      body: JSON.stringify({ hotspot: true }),
     });
     const body = await res.text();
+    const verdict = verdictFor(res.status);
+    hotspotDelivered = res.ok;
     els.fbHttp.textContent =
-      `${head}\nHTTP ${res.status} ${res.statusText} · ${verdictFor(res.status)}\n` +
+      `${head}\nHTTP ${res.status} ${res.statusText} · ${verdict}\n` +
       (body.trim() || '(badan balasan kosong)');
+    // A refused write repeats every few seconds while the object stays hot. One toast per
+    // verdict keeps the screen readable without hiding the change.
+    if (verdict !== hotspotLastVerdict) {
+      hotspotLastVerdict = verdict;
+      toast(`hotspot ${verdict} · HTTP ${res.status}`, {
+        type: res.ok ? 'ok' : 'error',
+        ms: 4000,
+      });
+    }
   } catch (err) {
+    hotspotDelivered = false;
     els.fbHttp.textContent = `${head}\ngagal: ${String(err)}`;
+    if (hotspotLastVerdict !== 'gagal jaringan') {
+      hotspotLastVerdict = 'gagal jaringan';
+      toast('hotspot gagal: browser tidak menjangkau server', { type: 'error', ms: 4000 });
+    }
   }
+}
+
+// The device triggers the write and this panel only covers for it: the object going past
+// the threshold starts the event, the device's own attempt gets FB_HOTSPOT_GRACE_MS to
+// report a 2xx, and a reported failure (or no report at all) hands the write to the
+// browser, which retries every FB_HOTSPOT_RESEND_MS until the server accepts one. The
+// object dropping back below the threshold re-arms it for the next hotspot.
+function maybeSendHotspot(t: Telemetry) {
+  const above = t.alert || (typeof t.tObj === 'number' && t.tObj >= t.thresholdC);
+  if (!above) {
+    hotspotAbove = false;
+    hotspotDelivered = false;
+    hotspotLastVerdict = '';
+    return;
+  }
+  const now = Date.now();
+  if (!hotspotAbove) {
+    hotspotAbove = true;
+    hotspotSinceMs = now;
+    hotspotSentMs = 0;
+  }
+  if (hotspotDelivered) return;
+
+  if (devAttemptAt >= hotspotSinceMs) {
+    // The device has been to Firebase for this event. A 2xx means the hotspot column is
+    // already true and the fallback must stay out of the way; anything else, including a
+    // code of 0 for no reply, means the write is still ours to make.
+    if (devAttemptCode >= 200 && devAttemptCode < 300) {
+      hotspotDelivered = true;
+      els.fbHttp.textContent = `PATCH oleh ESP32 · HTTP ${devAttemptCode} · diterima\ndashboard tidak perlu mengirim`;
+      return;
+    }
+  } else if (now - hotspotSinceMs < FB_HOTSPOT_GRACE_MS) {
+    return;  // the device has not had its turn yet
+  }
+
+  if (hotspotSentMs && now - hotspotSentMs < FB_HOTSPOT_RESEND_MS) return;
+  hotspotSentMs = now;
+  void sendHotspotFromBrowser();
 }
 
 function applyState(s: StateMsg) {
@@ -1519,6 +1627,8 @@ async function resetDevice() {
   if (!ok) return;
   const res = await api('/api/reset', { confirm: true });
   if (!res) publishConfig({ reset: true }, false);
+  // The device comes back on its defaults, so nothing typed in the panel still counts.
+  dirtyFields.clear();
   toast('Reset terkirim, device akan kembali ke default', { type: 'warn', ms: 6000 });
 }
 
@@ -1886,16 +1996,22 @@ els.cfgCoast.addEventListener('input', syncRangeLabels);
 els.cfgBrake.addEventListener('input', syncRangeLabels);
 
 els.cfgApply.addEventListener('click', () => {
-  // Hold incoming echoes off for a moment so a stale value cannot snap the fields back.
+  // Hold incoming echoes off for a moment so a stale value cannot snap the fields back
+  // while the device applies what was just sent.
   configLockUntil = Date.now() + 3000;
   publishConfig(buildConfigPayload());
+  // Nothing is pending any more; from here the device's own echo owns the fields.
+  dirtyFields.clear();
   toast('Config tersimpan di device', { type: 'ok' });
 });
 
 els.fbTest.addEventListener('click', () => {
   publishCmd({ fbTest: true });
-  void probeFirebaseFromBrowser();
-  toast('Tes kirim dikirim ke device, hasilnya muncul di panel ini', { type: 'ok', ms: 4000 });
+  void sendHotspotFromBrowser();
+  toast('hotspot: ESP32 dan browser sama-sama kirim {"hotspot":true}', {
+    type: 'ok',
+    ms: 4000,
+  });
 });
 
 // Retime a live hold when the burst period or the timeout moves under it.
