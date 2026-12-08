@@ -338,12 +338,12 @@ const els = {
   toasts: $('toasts'),
 };
 
-// Broker credentials are injected by vite.config.ts from Vercel env vars at build
-// time; the fallbacks keep `pnpm dev` working without configuring anything.
+// Broker settings are injected by vite.config.ts at build time from the environment,
+// falling back to the git-ignored src/secrets.h. No credential is stored here.
 const MQTT_BROKER =
   process.env.ECHO_MQTT_BROKER ?? 'wss://z16bf613.ala.asia-southeast1.emqxsl.com:8084/mqtt';
 const MQTT_USER = process.env.ECHO_MQTT_USER ?? 'echo-team';
-const MQTT_PASS = process.env.ECHO_MQTT_PASS ?? '***REMOVED***';
+const MQTT_PASS = process.env.ECHO_MQTT_PASS ?? '';
 const TOPIC_CMD = 'echo/cmd';
 const TOPIC_STATE = 'echo/state';
 const TOPIC_TELEMETRY = 'echo/telemetry';

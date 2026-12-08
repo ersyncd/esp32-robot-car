@@ -8,6 +8,15 @@ compile_commands.json
 src/secrets.h
 tools/.venv/
 
+# Environment files carrying broker credentials for the UI build
+.env
+.env.*
+
+# Local experiments, firmware dumps and reference sketches: the repo ships the firmware
+# and the UI only, and some of these files contain credentials or whole flash images.
+experiments/
+robot_esp32 (2).txt
+
 # Frontend dependencies and build artifacts (the header is generated from dist/)
 web/node_modules/
 web/dist/
